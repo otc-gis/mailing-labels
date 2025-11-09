@@ -1,0 +1,422 @@
+﻿/* Mailing Labels Widget - Runtime Styles */
+
+/* Main widget container */
+.widget-mailing-labels {
+    padding: 20px;
+    background: #ffffff;
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+    font-family: 'Avenir Next', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    min-height: 400px;
+    max-height: 600px;
+    overflow-y: auto;
+}
+
+/* Header styling */
+.mailing-labels-container h4 {
+    margin: 0 0 24px 0;
+    color: #2e2e2e;
+    font-weight: 600;
+    font-size: 1.25rem;
+    border-bottom: 3px solid #0079c1;
+    padding-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+    .mailing-labels-container h4::before {
+        content: "📧";
+        font-size: 1.2em;
+    }
+
+/* Section containers */
+.widget-section {
+    margin-bottom: 24px;
+    padding: 16px;
+    background: #f8f9fb;
+    border-radius: 6px;
+    border-left: 4px solid #0079c1;
+}
+
+    .widget-section:last-child {
+        margin-bottom: 0;
+    }
+
+    .widget-section h5 {
+        margin: 0 0 16px 0;
+        color: #444;
+        font-weight: 600;
+        font-size: 1rem;
+    }
+
+/* Layer selection */
+.layer-selection {
+    margin-bottom: 20px;
+}
+
+    .layer-selection .jimu-widget-select {
+        width: 100%;
+    }
+
+.layer-info {
+    margin-top: 8px;
+    padding: 8px 12px;
+    background: #e3f2fd;
+    border-radius: 4px;
+    font-size: 0.875rem;
+    color: #1976d2;
+    border-left: 3px solid #2196f3;
+}
+
+/* Field mapping section */
+.field-mapping {
+    display: grid;
+    gap: 16px;
+    grid-template-columns: 1fr;
+}
+
+.field-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    position: relative;
+}
+
+.field-label {
+    font-weight: 600;
+    color: #555;
+    font-size: 0.875rem;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+    .field-label .required {
+        color: #d32f2f;
+        font-size: 0.75rem;
+    }
+
+    .field-label .optional {
+        color: #757575;
+        font-size: 0.75rem;
+        font-weight: 400;
+    }
+
+/* Custom select styling */
+.field-select {
+    width: 100%;
+    padding: 10px 12px;
+    border: 2px solid #e0e0e0;
+    border-radius: 6px;
+    font-size: 0.875rem;
+    background: white;
+    color: #333;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    appearance: none;
+    background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6,9 12,15 18,9'%3e%3c/polyline%3e%3c/svg%3e");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    background-size: 16px;
+    padding-right: 40px;
+}
+
+    .field-select:hover {
+        border-color: #bdbdbd;
+    }
+
+    .field-select:focus {
+        outline: none;
+        border-color: #0079c1;
+        box-shadow: 0 0 0 3px rgba(0, 121, 193, 0.1);
+    }
+
+    .field-select.mapped {
+        border-color: #4caf50;
+        background-color: #f1f8e9;
+    }
+
+    .field-select.empty {
+        border-color: #e0e0e0;
+    }
+
+/* Field validation */
+.field-validation {
+    font-size: 0.75rem;
+    margin-top: 4px;
+    padding: 4px 8px;
+    border-radius: 4px;
+}
+
+    .field-validation.error {
+        color: #d32f2f;
+        background: #ffebee;
+        border: 1px solid #ffcdd2;
+    }
+
+    .field-validation.warning {
+        color: #f57c00;
+        background: #fff3e0;
+        border: 1px solid #ffcc02;
+    }
+
+    .field-validation.success {
+        color: #388e3c;
+        background: #e8f5e8;
+        border: 1px solid #c8e6c9;
+    }
+
+/* Record count display */
+.record-count {
+    margin-top: 16px;
+    padding: 12px;
+    background: linear-gradient(135deg, #e3f2fd 0%, #f3e5f5 100%);
+    border-radius: 6px;
+    border: 1px solid #e1bee7;
+    text-align: center;
+}
+
+    .record-count strong {
+        color: #7b1fa2;
+        font-size: 1.1em;
+    }
+
+/* Generate section */
+.generate-section {
+    border-top: 2px solid #e0e0e0;
+    margin-top: 24px;
+    padding-top: 20px;
+}
+
+.generate-button {
+    width: 100%;
+    padding: 14px 20px;
+    background: linear-gradient(135deg, #0079c1 0%, #005a8b 100%);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 1rem;
+    cursor: pointer;
+    transition: all 0.3s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    box-shadow: 0 4px 12px rgba(0, 121, 193, 0.3);
+}
+
+    .generate-button:hover:not(:disabled) {
+        background: linear-gradient(135deg, #005a8b 0%, #003d5c 100%);
+        transform: translateY(-2px);
+        box-shadow: 0 6px 16px rgba(0, 121, 193, 0.4);
+    }
+
+    .generate-button:active:not(:disabled) {
+        transform: translateY(0);
+        box-shadow: 0 2px 8px rgba(0, 121, 193, 0.3);
+    }
+
+    .generate-button:disabled {
+        background: #bdbdbd;
+        cursor: not-allowed;
+        transform: none;
+        box-shadow: none;
+        color: #757575;
+    }
+
+    .generate-button .loading-spinner {
+        width: 20px;
+        height: 20px;
+        border: 2px solid transparent;
+        border-top: 2px solid currentColor;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+    }
+
+@keyframes spin {
+    from {
+        transform: rotate(0deg);
+    }
+
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* Error messages */
+.error-message {
+    margin-top: 12px;
+    padding: 12px;
+    background: #ffebee;
+    border: 1px solid #ffcdd2;
+    border-radius: 6px;
+    color: #c62828;
+    font-size: 0.875rem;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+    .error-message::before {
+        content: "⚠️";
+        font-size: 1.1em;
+    }
+
+/* Success messages */
+.success-message {
+    margin-top: 12px;
+    padding: 12px;
+    background: #e8f5e8;
+    border: 1px solid #c8e6c9;
+    border-radius: 6px;
+    color: #2e7d32;
+    font-size: 0.875rem;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+    .success-message::before {
+        content: "✅";
+        font-size: 1.1em;
+    }
+
+/* Empty state */
+.empty-state {
+    text-align: center;
+    padding: 40px 20px;
+    color: #757575;
+}
+
+.empty-state-icon {
+    font-size: 3rem;
+    margin-bottom: 16px;
+    opacity: 0.5;
+}
+
+.empty-state h6 {
+    margin: 0 0 8px 0;
+    color: #616161;
+    font-weight: 600;
+}
+
+.empty-state p {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.5;
+}
+
+/* Progress indicator */
+.progress-section {
+    margin-top: 16px;
+    padding: 16px;
+    background: #f5f5f5;
+    border-radius: 6px;
+    border-left: 4px solid #ff9800;
+}
+
+.progress-text {
+    font-size: 0.875rem;
+    color: #f57c00;
+    margin-bottom: 8px;
+    font-weight: 500;
+}
+
+.progress-bar {
+    width: 100%;
+    height: 6px;
+    background: #e0e0e0;
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #ff9800, #f57c00);
+    transition: width 0.3s ease;
+    border-radius: 3px;
+}
+
+/* Responsive design */
+@media (max-width: 600px) {
+    .widget-mailing-labels {
+        padding: 16px;
+        max-height: 500px;
+    }
+
+    .mailing-labels-container h4 {
+        font-size: 1.1rem;
+        margin-bottom: 20px;
+    }
+
+    .widget-section {
+        padding: 12px;
+        margin-bottom: 20px;
+    }
+
+    .field-mapping {
+        gap: 12px;
+    }
+
+    .generate-button {
+        padding: 12px 16px;
+        font-size: 0.9rem;
+    }
+}
+
+@media (max-width: 400px) {
+    .widget-mailing-labels {
+        padding: 12px;
+    }
+
+    .field-select {
+        padding: 8px 10px;
+        font-size: 0.8rem;
+    }
+
+    .field-label {
+        font-size: 0.8rem;
+    }
+}
+
+/* Dark theme support */
+@media (prefers-color-scheme: dark) {
+    .widget-mailing-labels {
+        background: #2d3748;
+        color: #e2e8f0;
+    }
+
+    .widget-section {
+        background: #374151;
+    }
+
+    .mailing-labels-container h4 {
+        color: #f7fafc;
+    }
+
+    .field-select {
+        background: #4a5568;
+        border-color: #718096;
+        color: #e2e8f0;
+    }
+
+        .field-select:focus {
+            border-color: #63b3ed;
+            box-shadow: 0 0 0 3px rgba(99, 179, 237, 0.1);
+        }
+}
+
+/* Print styles */
+@media print {
+    .widget-mailing-labels {
+        box-shadow: none;
+        background: transparent;
+    }
+
+    .generate-section,
+    .progress-section {
+        display: none;
+    }
+}

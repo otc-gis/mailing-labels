@@ -1,0 +1,31 @@
+{
+  "name": "mailing-labels",
+  "label":  "Mailing Labels",
+  "type": "widget",
+  "version": "1.0.0",
+  "exbVersion": "1.17.0",
+  "author": "Custom Widget Developer",
+  "description": "Generate mailing labels from webmap layer data",
+  "properties": {
+    "supportInlineEditing": false,
+    "supportRepeat": false,
+    "canCrossFilter": false
+  },
+  "translatedLocales": [ "en" ],
+  "defaultLocale": "en",
+  "dependencies": [
+    "jimu-core",
+    "jimu-ui",
+    "jimu-arcgis"
+  ],
+  "hasStyle": true,
+  "hasConfig": true,
+  "hasSettingPanel": true,
+  "settingUiPath": "setting/setting",
+  "supportDataSource": true,
+  "useDataSources": [
+    {
+      "types": [ "WebMap" ]
+    }
+  ]
+}

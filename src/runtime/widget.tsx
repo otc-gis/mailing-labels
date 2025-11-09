@@ -1,0 +1,2124 @@
+﻿import { React, AllWidgetProps, css, jsx, appActions, WidgetState } from 'jimu-core'
+import { JimuMapViewComponent, JimuMapView } from 'jimu-arcgis'
+import { Button, Alert } from 'jimu-ui'
+import { SettingOutlined } from 'jimu-icons/outlined/application/setting'
+import { MapOutlined } from 'jimu-icons/outlined/gis/map'
+import { TrashOutlined } from 'jimu-icons/outlined/editor/trash'
+import { ClearOutlined } from 'jimu-icons/outlined/editor/clear'
+
+// Import config types - simplified, no complex owner address config
+import { Config, LabelFormat, FieldMappings } from '../config'
+
+// Import ArcGIS modules - simplified to avoid conflicts
+import Graphic from 'esri/Graphic'
+import GraphicsLayer from 'esri/layers/GraphicsLayer'
+import geometryEngine from 'esri/geometry/geometryEngine'
+import Polygon from 'esri/geometry/Polygon'
+import Point from 'esri/geometry/Point'
+import SketchViewModel from "esri/widgets/Sketch/SketchViewModel";
+
+// Import draw icons from assets folder
+import PinIcon from './assets/pin.svg';
+import LineIcon from './assets/line.svg';
+import PolygonIcon from './assets/polygon.svg';
+import RectangleIcon from './assets/rectangle.svg';
+import CircleIcon from './assets/circle.svg';
+import CsvIcon from './assets/csv.svg';
+import PdfIcon from './assets/pdf.svg';
+import TrashIcon from './assets/trash.svg';
+
+// Import jsPDF for direct PDF download without having to go through print to PDF, need to run npm install jspdf on client folder
+import jsPDF from 'jspdf';
+
+// PDF Generation
+declare global {
+    interface Window {
+        jsPDF: any;
+    }
+}
+
+// Helper functions - simplified for layer-based addresses only
+function extractOwnerAddress(feature: any, fallbackFields?: any): any {
+    // Simplified - only use layer-based fallback fields since no REST service
+    if (fallbackFields) {
+        return {
+            name: fallbackFields.useCustomName && fallbackFields.nameCustomText
+                ? fallbackFields.nameCustomText
+                : (feature.attributes[fallbackFields.name] || ''),
+            address1: feature.attributes[fallbackFields.address1] || '',
+            address2: feature.attributes[fallbackFields.address2] || '',
+            city: feature.attributes[fallbackFields.city] || '',
+            state: feature.attributes[fallbackFields.state] || '',
+            zip: feature.attributes[fallbackFields.zip] || '',
+            country: feature.attributes[fallbackFields.country] || '',
+            company: feature.attributes[fallbackFields.company] || ''
+        }
+    }
+
+    return {
+        name: '', address1: '', address2: '', city: '', state: '', zip: '', country: '', company: ''
+    }
+}
+
+// Updated SimplePDFGenerator class with ACCURATE Avery specifications
+class SimplePDFGenerator {
+    private pageWidth = 612;  // 8.5 inches in points
+    private pageHeight = 792; // 11 inches in points
+
+    generateLabelsPDF(features: any[], selectedFields: any, labelFormat: string, fontSize: number = 10): void {
+        try {
+            const labelSpecs = this.getLabelSpecs(labelFormat);
+            const labelContent = features.map(feature => this.formatAddressLines(feature.attributes, selectedFields));
+            this.createAndDownloadPDF(labelContent, labelSpecs, fontSize);
+        } catch (error) {
+            throw error;
+        }
+    }
+
+    private getLabelSpecs(labelFormat: string) {
+        const specs = {
+            avery5160: { labelWidth: 189, labelHeight: 72, labelsPerRow: 3, labelsPerCol: 10, horizontalSpacing: 9, verticalSpacing: 0 },
+            avery5161: { labelWidth: 288, labelHeight: 72, labelsPerRow: 2, labelsPerCol: 10, horizontalSpacing: 13.5, verticalSpacing: 0 },
+            avery5162: { labelWidth: 288, labelHeight: 96, labelsPerRow: 2, labelsPerCol: 7, horizontalSpacing: 13.5, verticalSpacing: 0 },
+            avery5163: { labelWidth: 288, labelHeight: 144, labelsPerRow: 2, labelsPerCol: 5, horizontalSpacing: 11.5, verticalSpacing: 0 },
+            avery5164: { labelWidth: 240, labelHeight: 288, labelsPerRow: 2, labelsPerCol: 3, horizontalSpacing: 13.5, verticalSpacing: 0 }
+        };
+        return specs[labelFormat] || specs.avery5160;
+    }
+
+    private formatAddressLines(attributes: any, selectedFields: any): string[] {
+        const lines = [];
+        const name = this.getNameValue(attributes, selectedFields);
+        const addr1 = this.getFieldValue(attributes, selectedFields.address1);
+        const addr2 = this.getFieldValue(attributes, selectedFields.address2);
+        const city = this.getFieldValue(attributes, selectedFields.city);
+        const state = this.getFieldValue(attributes, selectedFields.state);
+        const zip = this.getFieldValue(attributes, selectedFields.zip);
+
+        if (name) lines.push(name);
+        if (addr1) lines.push(addr1);
+        if (addr2) lines.push(addr2);
+
+        let cityStateZip = [city, state].filter(Boolean).join(', ');
+        if (zip) cityStateZip = cityStateZip ? `${cityStateZip} ${zip}` : zip;
+        if (cityStateZip) lines.push(cityStateZip);
+
+        return lines.filter(line => line.trim()).slice(0, 4);
+    }
+
+    private getFieldValue(attributes: any, fieldName: string): string {
+        return fieldName ? (attributes[fieldName] || '').toString() : '';
+    }
+
+    private getNameValue(attributes: any, fieldMappings: any): string {
+        if (fieldMappings.useCustomName && fieldMappings.nameCustomText) {
+            return fieldMappings.nameCustomText;
+        }
+        return this.getFieldValue(attributes, fieldMappings.name);
+    }
+
+    private createAndDownloadPDF(labelContent: string[][], specs: any, fontSize: number): void {
+        const { pageWidth, pageHeight } = this;
+        const { labelWidth, labelHeight, labelsPerRow, labelsPerCol, horizontalSpacing, verticalSpacing } = specs;
+        const labelsPerPage = labelsPerRow * labelsPerCol;
+        const lineSpacing = 2;
+
+        const pdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: [pageWidth, pageHeight] });
+
+        const totalLabelWidth = (labelsPerRow * labelWidth) + ((labelsPerRow - 1) * horizontalSpacing);
+        const totalLabelHeight = (labelsPerCol * labelHeight) + ((labelsPerCol - 1) * verticalSpacing);
+
+        const leftMargin = (pageWidth - totalLabelWidth) / 2;
+        const topMargin = (pageHeight - totalLabelHeight) / 2;
+
+        labelContent.forEach((lines, index) => {
+            if (index > 0 && index % labelsPerPage === 0) {
+                pdf.addPage();
+            }
+
+            const labelIndex = index % labelsPerPage;
+            const row = Math.floor(labelIndex / labelsPerRow);
+            const col = labelIndex % labelsPerRow;
+
+            const x = leftMargin + col * (labelWidth + horizontalSpacing);
+            const yStart = topMargin + row * (labelHeight + verticalSpacing);
+
+            let currentFontSize = fontSize;
+            let lineHeight = currentFontSize + lineSpacing;
+            pdf.setFontSize(currentFontSize);
+
+            const maxLines = Math.floor(labelHeight / lineHeight);
+            const linesToRender = lines.slice(0, maxLines);
+
+            const textBlockHeight = linesToRender.length * lineHeight;
+            let y = yStart + (labelHeight - textBlockHeight) / 2 + currentFontSize;
+
+            linesToRender.forEach(line => {
+                let textToRender = line;
+                const maxWidth = labelWidth - 10;
+                const textWidth = pdf.getStringUnitWidth(line) * currentFontSize;
+                if (textWidth > maxWidth) {
+                    const estimatedCharCount = Math.floor(maxWidth / (currentFontSize * 0.6));
+                    textToRender = line.substring(0, estimatedCharCount) + '…';
+                }
+
+                const trimmedWidth = pdf.getStringUnitWidth(textToRender) * currentFontSize;
+                const textX = x + (labelWidth - trimmedWidth) / 2;
+                pdf.text(textToRender, textX, y);
+                y += lineHeight;
+            });
+        });
+
+        pdf.save('mailing_labels.pdf');
+    }
+}
+
+interface State {
+    mapView: JimuMapView | null
+    selectedLayer: any
+    ownerLayer: any  // Added separate owner layer
+    isGenerating: boolean
+    isDrawing: boolean
+    selectedGeometries: any[]
+    selectedFeatureCount: number
+    graphicsLayer: any
+    currentTool: string
+    mapConnectionStatus: 'connecting' | 'connected' | 'error' | null
+    errorMessage: string
+    drawingPoints: any[]
+    activeDrawingGraphics: any[]
+    userMessage: { type: 'success' | 'error' | 'warning' | 'info' | null, text: string }
+    showConfirmDialog: { show: boolean, message: string, onConfirm: () => void }
+    bufferDistance: number
+    bufferUnit: string
+    highlightHandles: __esri.Handle[]
+    selectedFeatures: any[]
+    selectedFeatureIds: Set<string>  // Track selected features to prevent duplicates
+    // User-selectable options moved from config to state
+    labelFormat: LabelFormat
+    fontSize: number
+    widgetOpen: boolean
+    // Label type selection
+    labelType: 'physical' | 'owner'
+}
+
+export default class MailingLabelWidget extends React.PureComponent<AllWidgetProps<Config>, State> {
+    private drawingHandlers: any[] = []
+    private sketchLayer: __esri.GraphicsLayer | null = null;
+    private sketchVM: __esri.SketchViewModel | null = null;
+
+    constructor(props: AllWidgetProps<Config>) {
+        super(props)
+
+        // Determine which address types are enabled
+        const enabledTypes = props.config?.enabledAddressTypes || { physical: true, owner: true };
+        const physicalEnabled = enabledTypes.physical !== false;
+        const ownerEnabled = enabledTypes.owner === true;
+
+        // Determine the appropriate starting address type
+        let initialAddressType: 'physical' | 'owner';
+
+        if (physicalEnabled && ownerEnabled) {
+            // Both enabled: use configured default
+            initialAddressType = props.config?.defaultAddressType || 'physical';
+        } else if (ownerEnabled) {
+            // Only owner enabled
+            initialAddressType = 'owner';
+        } else {
+            // Only physical enabled (or neither, default to physical)
+            initialAddressType = 'physical';
+        }
+
+        this.state = {
+            mapView: null,
+            selectedLayer: null,
+            ownerLayer: null,  // Added owner layer state
+            isGenerating: false,
+            isDrawing: false,
+            selectedGeometries: [],
+            selectedFeatureCount: 0,
+            graphicsLayer: null,
+            currentTool: '',
+            mapConnectionStatus: null,
+            errorMessage: '',
+            drawingPoints: [],
+            activeDrawingGraphics: [],
+            userMessage: { type: null, text: '' },
+            showConfirmDialog: { show: false, message: '', onConfirm: () => { } },
+            bufferDistance: 0,
+            bufferUnit: 'feet',
+            highlightHandles: [],
+            selectedFeatures: [],
+            selectedFeatureIds: new Set<string>(),
+            labelFormat: 'avery5160',
+            fontSize: 10,
+            widgetOpen: false,
+            labelType: initialAddressType
+        }
+    }
+
+    componentDidMount() {
+        document.addEventListener('keydown', this.handleKeyDown);
+
+        // Debug: Log the configuration to verify default address type
+        //console.log('=== WIDGET CONFIGURATION DEBUG ===');
+        //console.log('Full config:', this.props.config);
+        //console.log('Default address type from config:', this.props.config?.defaultAddressType);
+        //console.log('Widget starting with labelType:', this.state.labelType);
+        //console.log('==================================');
+
+        if (this.props.dispatch) {
+            this.props.dispatch(appActions.widgetStatePropChange(this.props.id, "state", WidgetState.Opened));
+        }
+    }
+
+    componentDidUpdate(prevProps: AllWidgetProps<Config>) {
+        if (this.props.state === "CLOSED" && prevProps.state !== "CLOSED") {
+            this.handleWidgetClose();
+        }
+        if (this.props.state === "OPENED" && prevProps.state !== "OPENED") {
+            this.handleWidgetReopen();
+        }
+
+        // Check if layer configuration changed
+        if ((prevProps.config?.selectedLayerId !== this.props.config?.selectedLayerId ||
+            prevProps.config?.ownerLayerId !== this.props.config?.ownerLayerId) && this.state.mapView) {
+            //console.log('Layer configuration changed, updating layers')
+            this.findSelectedLayer(this.state.mapView)
+        }
+
+        // Check if address type configuration changed
+        const prevEnabledTypes = prevProps.config?.enabledAddressTypes || { physical: true, owner: true };
+        const currentEnabledTypes = this.props.config?.enabledAddressTypes || { physical: true, owner: true };
+
+        if (prevEnabledTypes.physical !== currentEnabledTypes.physical ||
+            prevEnabledTypes.owner !== currentEnabledTypes.owner ||
+            prevProps.config?.defaultAddressType !== this.props.config?.defaultAddressType) {
+
+            const physicalEnabled = currentEnabledTypes.physical !== false;
+            const ownerEnabled = currentEnabledTypes.owner === true;
+
+            let newAddressType: 'physical' | 'owner';
+
+            if (physicalEnabled && ownerEnabled) {
+                // Both enabled: use configured default
+                newAddressType = this.props.config?.defaultAddressType || 'physical';
+            } else if (ownerEnabled) {
+                // Only owner enabled
+                newAddressType = 'owner';
+            } else {
+                // Only physical enabled
+                newAddressType = 'physical';
+            }
+
+            //console.log('Address type configuration changed, switching to:', newAddressType);
+            this.setState({ labelType: newAddressType });
+        }
+    }
+
+    componentWillUnmount() {
+        document.removeEventListener('keydown', this.handleKeyDown)
+        this.clearDrawingHandlers()
+
+        this.handleWidgetClose()
+
+        if (this.state.graphicsLayer && this.state.mapView?.view?.map) {
+            this.state.mapView.view.map.remove(this.state.graphicsLayer)
+        }
+
+        if (this.sketchLayer && this.state.mapView?.view?.map) {
+            this.state.mapView.view.map.remove(this.sketchLayer)
+        }
+    }
+
+    handleWidgetClose = () => {
+        const jmv = this.state.mapView;
+
+        if (jmv?.view) {
+            const view = jmv.view;
+
+            view.popupEnabled = true;
+
+            if (view.popup && "autoCloseEnabled" in view.popup) {
+                view.popup.autoCloseEnabled = true;
+            }
+
+            this.clearAllHighlights();
+
+            view.highlightOptions = {
+                color: [0, 255, 255, 1],
+                fillOpacity: 0.0,
+                haloOpacity: 0.8
+            };
+
+            view.map.layers.forEach(layer => {
+                view.whenLayerView(layer).then((layerView: __esri.LayerView) => {
+                    if (layer.type === "feature") {
+                        const featureLayerView = layerView as any;
+                        if ("highlightOptions" in featureLayerView) {
+                            featureLayerView.highlightOptions = {
+                                color: [0, 255, 255, 1],
+                                fillOpacity: 0.0,
+                                haloOpacity: 0.8
+                            };
+                        }
+                    }
+                });
+            });
+
+            view.graphics.removeAll();
+        }
+
+        this.resetWidgetState();
+        this.setState({
+            widgetOpen: false
+        });
+    };
+
+    handleWidgetReopen = () => {
+        const { mapView } = this.state;
+
+        if (mapView?.view) {
+            const view = mapView.view;
+
+            view.popupEnabled = false;
+
+            if (view.popup && "autoCloseEnabled" in view.popup) {
+                view.popup.autoCloseEnabled = false;
+            }
+
+            view.popup.visible = false;
+
+            try {
+                if (view.popup.viewModel?.clear) {
+                    view.popup.viewModel.clear();
+                } else if (view.popup.viewModel?.features?.length) {
+                    view.popup.viewModel.features.splice(0);
+                }
+            } catch (err) {
+                // Handle silently
+            }
+
+            view.highlightOptions = {
+                color: [0, 0, 0, 0],
+                fillOpacity: 0,
+                haloOpacity: 0
+            };
+
+            view.map.layers.forEach(layer => {
+                view.whenLayerView(layer).then((layerView: __esri.LayerView) => {
+                    if (layer.type === "feature") {
+                        const featureLayerView = layerView as any;
+                        if ("highlightOptions" in featureLayerView) {
+                            featureLayerView.highlightOptions = {
+                                color: [0, 0, 0, 0],
+                                fillOpacity: 0,
+                                haloOpacity: 0
+                            };
+                        }
+                    }
+                });
+            });
+
+            view.graphics.removeAll();
+        }
+
+        this.setState({
+            widgetOpen: true
+        });
+    };
+
+    resetWidgetState = () => {
+        if (this.state.isDrawing) {
+            this.cancelDrawing();
+        }
+
+        this.clearAllHighlights();
+
+        if (this.state.graphicsLayer) {
+            this.state.graphicsLayer.removeAll();
+        }
+
+        if (this.sketchLayer) {
+            this.sketchLayer.removeAll();
+        }
+
+        this.setState({
+            selectedGeometries: [],
+            selectedFeatureCount: 0,
+            isDrawing: false,
+            currentTool: '',
+            drawingPoints: [],
+            activeDrawingGraphics: [],
+            userMessage: { type: null, text: '' }
+        });
+    };
+
+    escapeHtml = (text: string): string => {
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    clearAllHighlights = () => {
+        this.state.highlightHandles.forEach((handle, index) => {
+            if (handle && typeof handle.remove === 'function') {
+                try {
+                    handle.remove();
+                } catch (error) {
+                    // Handle silently
+                }
+            }
+        });
+
+        if (this.state.graphicsLayer) {
+            const graphicsToRemove = this.state.graphicsLayer.graphics.filter(graphic =>
+                graphic.attributes && graphic.attributes.isHighlight
+            );
+
+            graphicsToRemove.forEach(graphic => {
+                this.state.graphicsLayer.remove(graphic);
+            });
+        }
+
+        this.setState({
+            highlightHandles: [],
+            selectedFeatures: []
+        });
+    }
+
+    addFallbackHighlightGraphics = (features: any[]) => {
+        if (!features || !features.length || !this.state.graphicsLayer) {
+            return;
+        }
+
+        features.forEach((feature, index) => {
+            if (feature.geometry) {
+                const highlightGraphic = new Graphic({
+                    geometry: feature.geometry,
+                    symbol: this.getFallbackHighlightSymbol(feature.geometry.type),
+                    attributes: {
+                        isHighlight: true,
+                        originalObjectId: feature.attributes[this.state.selectedLayer.objectIdField]
+                    }
+                });
+
+                this.state.graphicsLayer.add(highlightGraphic);
+            }
+        });
+
+        this.showMessage('success', `${features.length} features highlighted with enhanced visualization`);
+    }
+
+    highlightSelectedFeatures = async (features: any[]) => {
+        if (!this.state.mapView?.view || !this.state.selectedLayer || !features.length) {
+            return;
+        }
+
+        try {
+            this.clearAllHighlights();
+
+            const originalVisibility = this.state.selectedLayer.visible;
+            if (!this.state.selectedLayer.visible) {
+                this.state.selectedLayer.visible = true;
+            }
+
+            const layerView = await this.state.mapView.view.whenLayerView(this.state.selectedLayer);
+
+            if (!layerView) {
+                this.state.selectedLayer.visible = originalVisibility;
+                return;
+            }
+
+            const highlightHandle = layerView.highlight(features);
+
+            if (!originalVisibility) {
+                this.state.selectedLayer.visible = originalVisibility;
+            }
+
+            if (highlightHandle) {
+                this.setState({
+                    highlightHandles: [highlightHandle],
+                    selectedFeatures: features
+                });
+
+                this.addFallbackHighlightGraphics(features);
+            } else {
+                this.state.selectedLayer.visible = originalVisibility;
+                this.addFallbackHighlightGraphics(features);
+            }
+        } catch (error) {
+            this.showMessage('warning', 'Features selected but highlighting failed. Using fallback visualization.');
+            this.addFallbackHighlightGraphics(features);
+        }
+    }
+
+    getFallbackHighlightSymbol = (geometryType: string): any => {
+        switch (geometryType) {
+            case 'point':
+                return {
+                    type: "simple-marker" as const,
+                    color: [255, 255, 0, 0.8],
+                    size: 12,
+                    outline: {
+                        color: [255, 0, 0, 1],
+                        width: 3
+                    }
+                };
+            case 'polyline':
+                return {
+                    type: "simple-line" as const,
+                    color: [255, 0, 0, 0.9],
+                    width: 4,
+                    style: "solid" as const
+                };
+            case 'polygon':
+            default:
+                return {
+                    type: "simple-fill" as const,
+                    color: [255, 255, 0, 0.3],
+                    outline: {
+                        color: [255, 0, 0, 0.9],
+                        width: 3,
+                        style: "solid" as const
+                    }
+                };
+        }
+    }
+
+    showMessage = (type: 'success' | 'error' | 'warning' | 'info', text: string) => {
+        this.setState({ userMessage: { type, text } })
+        //console.log(`[${type.toUpperCase()}] ${text}`)
+        setTimeout(() => {
+            this.setState({ userMessage: { type: null, text: '' } })
+        }, 5000)
+    }
+
+    showConfirmDialog = (message: string, onConfirm: () => void) => {
+        this.setState({
+            showConfirmDialog: { show: true, message, onConfirm }
+        })
+    }
+
+    hideConfirmDialog = () => {
+        this.setState({
+            showConfirmDialog: { show: false, message: '', onConfirm: () => { } }
+        })
+    }
+
+    confirmAndExecute = () => {
+        this.state.showConfirmDialog.onConfirm()
+        this.hideConfirmDialog()
+    }
+
+    handleKeyDown = (event: KeyboardEvent) => {
+        if (event.key === 'Escape' && this.state.isDrawing) {
+            this.cancelDrawing()
+        }
+        if (event.key === 'Escape' && this.state.widgetOpen) {
+            this.resetWidgetState();
+        }
+    }
+
+    onActiveViewChange = (jimuMapView: JimuMapView) => {
+        if (jimuMapView) {
+            const view = jimuMapView.view;
+
+            view.popupEnabled = false;
+
+            if (view.popup && "autoCloseEnabled" in view.popup) {
+                view.popup.autoCloseEnabled = false;
+            }
+
+            view.highlightOptions = {
+                color: [0, 0, 0, 0],
+                fillOpacity: 0,
+                haloOpacity: 0
+            };
+
+            view.map.layers.forEach(layer => {
+                view.whenLayerView(layer).then((layerView: __esri.LayerView) => {
+                    try {
+                        const layerType = layer.type;
+
+                        if (layerType === "feature") {
+                            const featureLayerView = layerView as any;
+                            if (typeof featureLayerView.highlight === "function") {
+                                const highlightHandle = featureLayerView.highlight([]);
+                                highlightHandle.remove();
+
+                                if (featureLayerView.hasOwnProperty("_highlightIds")) {
+                                    featureLayerView._highlightIds = {};
+                                }
+                            }
+                        }
+
+                        if ("featureEffect" in layerView) {
+                            (layerView as any).featureEffect = null;
+                        }
+
+                        if ("filter" in layerView) {
+                            (layerView as any).filter = null;
+                        }
+
+                        if (typeof (layerView as any).refresh === "function") {
+                            (layerView as any).refresh();
+                        }
+                    } catch (err) {
+                        // Handle silently
+                    }
+                }).catch(err => {
+                    // Handle silently
+                });
+            });
+
+            this.setState({
+                mapView: jimuMapView,
+                mapConnectionStatus: 'connected',
+                widgetOpen: true
+            })
+
+            this.initializeMapFeatures(jimuMapView)
+        } else {
+            this.setState({
+                mapView: null,
+                mapConnectionStatus: null,
+                widgetOpen: false
+            })
+        }
+    }
+
+    initializeMapFeatures = async (jimuMapView: JimuMapView) => {
+        try {
+            await jimuMapView.view.when();
+
+            const view = jimuMapView.view;
+
+            view.popupEnabled = false;
+            view.highlightOptions = {
+                color: [0, 0, 0, 0],
+                fillOpacity: 0,
+                haloOpacity: 0
+            };
+
+            this.sketchLayer = new GraphicsLayer({ title: 'Sketch Layer', listMode: 'hide' });
+            view.map.add(this.sketchLayer);
+
+            this.sketchVM = new SketchViewModel({
+                view: view,
+                layer: this.sketchLayer
+            });
+
+            this.sketchVM.on("create", async (event: __esri.SketchViewModelCreateEvent) => {
+                if (event.state !== "complete") return;
+
+                const { bufferDistance, bufferUnit } = this.state;
+                const geometry = event.graphic.geometry;
+                const layer = this.getCurrentActiveLayer(); // Use current active layer based on address type
+
+                if (!geometry || !view || !layer) {
+                    return;
+                }
+
+                this.sketchLayer!.removeAll();
+
+                let bufferedGeometry = geometry;
+
+                if (bufferDistance > 0) {
+                    try {
+                        const isGeographic = view.spatialReference?.isWGS84 || view.spatialReference?.isWebMercator;
+                        let bufferResult = isGeographic
+                            ? geometryEngine.geodesicBuffer(geometry, bufferDistance, bufferUnit as any)
+                            : geometryEngine.buffer(geometry, bufferDistance, bufferUnit as any);
+
+                        if (Array.isArray(bufferResult)) {
+                            bufferResult = bufferResult[0];
+                        }
+
+                        bufferedGeometry = bufferResult;
+
+                        this.sketchLayer!.add(new Graphic({
+                            geometry: bufferedGeometry,
+                            symbol: {
+                                type: 'simple-fill',
+                                color: [0, 0, 255, 0.1],
+                                outline: { color: [0, 0, 255, 0.8], width: 2 }
+                            }
+                        }));
+                    } catch (err) {
+                        this.showMessage('error', 'Error creating buffer geometry.');
+                        return;
+                    }
+                } else {
+                    const styledGraphic = new Graphic({
+                        geometry: geometry,
+                        symbol: {
+                            type: 'simple-fill',
+                            color: [0, 0, 255, 0.1],
+                            outline: {
+                                color: [0, 0, 255, 0.8],
+                                width: 2
+                            }
+                        }
+                    });
+                    this.sketchLayer!.add(styledGraphic);
+                    bufferedGeometry = geometry;
+                }
+
+                try {
+                    const query = layer.createQuery();
+                    query.geometry = bufferedGeometry;
+                    query.spatialRelationship = 'intersects';
+                    query.returnGeometry = true;
+                    query.outFields = ['*'];
+
+                    const result = await layer.queryFeatures(query);
+
+                    if (result.features && result.features.length > 0) {
+                        await this.highlightSelectedFeatures(result.features);
+                    } else {
+                        this.clearAllHighlights();
+                    }
+
+                    this.setState({
+                        selectedGeometries: [bufferedGeometry],
+                        selectedFeatureCount: result.features?.length || 0,
+                        isDrawing: false,
+                        currentTool: ''
+                    });
+
+                    this.showMessage('success', `${result.features?.length || 0} features selected and highlighted.`);
+                } catch (err) {
+                    this.showMessage('error', 'Failed to select features.');
+                }
+            });
+
+            this.findSelectedLayer(jimuMapView);
+            this.setupGraphicsLayer(jimuMapView);
+
+        } catch (error) {
+            this.setState({
+                mapConnectionStatus: 'error',
+                errorMessage: 'Failed to initialize map features'
+            });
+        }
+    }
+
+    findSelectedLayer = (jimuMapView: JimuMapView) => {
+        const { selectedLayerId, ownerLayerId } = this.props.config || {}
+
+        //console.log('Finding layers - Physical ID:', selectedLayerId, 'Owner ID:', ownerLayerId)
+
+        // Find physical address layer
+        if (selectedLayerId && jimuMapView.view) {
+            const physicalLayer = jimuMapView.view.map.findLayerById(selectedLayerId)
+            if (physicalLayer) {
+                //console.log('Found physical layer:', physicalLayer.title)
+                this.setState({ selectedLayer: physicalLayer })
+            } else {
+                //console.log('Physical layer not found')
+            }
+        }
+
+        // Find owner address layer
+        if (ownerLayerId && jimuMapView.view) {
+            const ownerLayer = jimuMapView.view.map.findLayerById(ownerLayerId)
+            if (ownerLayer) {
+                //console.log('Found owner layer:', ownerLayer.title)
+                this.setState({ ownerLayer: ownerLayer })
+            } else {
+                //console.log('Owner layer not found')
+            }
+        }
+
+        // If no specific owner layer is set, use the same layer for both
+        if (!ownerLayerId && selectedLayerId) {
+            const sharedLayer = jimuMapView.view.map.findLayerById(selectedLayerId)
+            if (sharedLayer) {
+                //console.log('Using shared layer for both address types:', sharedLayer.title)
+                this.setState({
+                    selectedLayer: sharedLayer,
+                    ownerLayer: sharedLayer
+                })
+            }
+        }
+    }
+
+    setupGraphicsLayer = (jimuMapView: JimuMapView) => {
+        const { enableGeometrySelection } = this.props.config || {}
+
+        if (!enableGeometrySelection) {
+            return
+        }
+
+        try {
+            const graphicsLayer = new GraphicsLayer({
+                title: 'Mailing Label Selection Graphics',
+                listMode: 'hide'
+            })
+            jimuMapView.view.map.add(graphicsLayer)
+
+            this.setState({ graphicsLayer })
+
+            const { selectionMethod } = this.props.config || {}
+            if (selectionMethod === 'click' || selectionMethod === 'both') {
+                jimuMapView.view.on('click', (event: __esri.ViewClickEvent) => {
+                    if (this.state.widgetOpen) {
+                        event.stopPropagation();
+                        this.onMapClick(event);
+                    }
+                });
+            }
+
+        } catch (error) {
+            // Handle silently
+        }
+    }
+
+    startDrawing = (tool: 'polygon' | 'rectangle' | 'circle') => {
+        if (!this.state.mapView?.view || this.state.isDrawing) {
+            return
+        }
+
+        this.setState({
+            isDrawing: true,
+            currentTool: tool,
+            drawingPoints: [],
+            activeDrawingGraphics: []
+        })
+
+        this.clearDrawingHandlers()
+
+        switch (tool) {
+            case 'polygon':
+                this.startPolygonDrawing()
+                break
+            case 'rectangle':
+                this.startRectangleDrawing()
+                break
+            case 'circle':
+                this.startCircleDrawing()
+                break
+        }
+    }
+
+    startPolygonDrawing = () => {
+        const view = this.state.mapView!.view
+
+        const clickHandler = view.on('click', (event: any) => {
+            if (this.state.widgetOpen) {
+                event.stopPropagation();
+            }
+
+            try {
+                const mapPoint = view.toMap({
+                    x: event.x,
+                    y: event.y
+                })
+
+                if (mapPoint && mapPoint.x !== undefined && mapPoint.y !== undefined) {
+                    const points = [...this.state.drawingPoints, [mapPoint.x, mapPoint.y]]
+                    this.setState({ drawingPoints: points })
+
+                    this.addPointGraphic(mapPoint)
+                    this.updatePolygonPreview(points)
+                }
+            } catch (error) {
+                // Handle silently
+            }
+        })
+
+        const doubleClickHandler = view.on('double-click', (event: any) => {
+            if (this.state.widgetOpen) {
+                event.stopPropagation();
+            }
+
+            if (this.state.drawingPoints.length >= 3) {
+                this.finishPolygonDrawing()
+            } else {
+                this.showMessage('warning', 'Need at least 3 points for a polygon')
+                this.cancelDrawing()
+            }
+        })
+
+        this.drawingHandlers = [clickHandler, doubleClickHandler]
+    }
+
+    startRectangleDrawing = () => {
+        const view = this.state.mapView!.view
+        let startPoint: any = null
+        let isMouseDown = false
+
+        const pointerDownHandler = view.on('pointer-down', (event: any) => {
+            const mapPoint = view.toMap({
+                x: event.x,
+                y: event.y
+            })
+            if (mapPoint && mapPoint.x !== undefined && mapPoint.y !== undefined) {
+                startPoint = mapPoint
+                isMouseDown = true
+            }
+        })
+
+        const pointerMoveHandler = view.on('pointer-move', (event: any) => {
+            if (!isMouseDown || !startPoint) return
+
+            const mapPoint = view.toMap({
+                x: event.x,
+                y: event.y
+            })
+            if (mapPoint && mapPoint.x !== undefined && mapPoint.y !== undefined) {
+                this.updateRectanglePreview(startPoint, mapPoint)
+            }
+        })
+
+        const pointerUpHandler = view.on('pointer-up', (event: any) => {
+            if (!isMouseDown || !startPoint) return
+
+            const mapPoint = view.toMap({
+                x: event.x,
+                y: event.y
+            })
+            if (mapPoint && mapPoint.x !== undefined && mapPoint.y !== undefined) {
+                this.finishRectangleDrawing(startPoint, mapPoint)
+            }
+        })
+
+        this.drawingHandlers = [pointerDownHandler, pointerMoveHandler, pointerUpHandler]
+    }
+
+    startCircleDrawing = () => {
+        const view = this.state.mapView!.view
+        let centerPoint: any = null
+        let isMouseDown = false
+
+        const pointerDownHandler = view.on('pointer-down', (event: any) => {
+            const mapPoint = view.toMap({
+                x: event.x,
+                y: event.y
+            })
+            if (mapPoint && mapPoint.x !== undefined && mapPoint.y !== undefined) {
+                centerPoint = mapPoint
+                isMouseDown = true
+            }
+        })
+
+        const pointerMoveHandler = view.on('pointer-move', (event: any) => {
+            if (!isMouseDown || !centerPoint) return
+
+            const mapPoint = view.toMap({
+                x: event.x,
+                y: event.y
+            })
+            if (mapPoint && mapPoint.x !== undefined && mapPoint.y !== undefined) {
+                this.updateCirclePreview(centerPoint, mapPoint)
+            }
+        })
+
+        const pointerUpHandler = view.on('pointer-up', (event: any) => {
+            if (!isMouseDown || !centerPoint) return
+
+            const mapPoint = view.toMap({
+                x: event.x,
+                y: event.y
+            })
+            if (mapPoint && mapPoint.x !== undefined && mapPoint.y !== undefined) {
+                this.finishCircleDrawing(centerPoint, mapPoint)
+            }
+        })
+
+        this.drawingHandlers = [pointerDownHandler, pointerMoveHandler, pointerUpHandler]
+    }
+
+    addPointGraphic = (point: any) => {
+        if (!this.state.graphicsLayer) return
+
+        const graphic = new Graphic({
+            geometry: point,
+            symbol: {
+                type: 'simple-marker',
+                color: [255, 255, 0, 0.8],
+                size: 8,
+                outline: {
+                    color: [255, 255, 255],
+                    width: 2
+                }
+            }
+        })
+
+        this.state.graphicsLayer.add(graphic)
+        this.setState({
+            activeDrawingGraphics: [...this.state.activeDrawingGraphics, graphic]
+        })
+    }
+
+    updatePolygonPreview = (points: number[][]) => {
+        if (!this.state.graphicsLayer || points.length < 2) return
+
+        this.clearPreviewGraphics()
+
+        const previewGraphic = new Graphic({
+            geometry: {
+                type: 'polyline',
+                paths: [points],
+                spatialReference: this.state.mapView!.view.spatialReference
+            },
+            symbol: {
+                type: 'simple-line',
+                color: [255, 255, 0, 0.8],
+                width: 2,
+                style: 'dash'
+            }
+        })
+
+        this.state.graphicsLayer.add(previewGraphic)
+        this.setState({
+            activeDrawingGraphics: [...this.state.activeDrawingGraphics, previewGraphic]
+        })
+    }
+
+    updateRectanglePreview = (startPoint: any, endPoint: any) => {
+        if (!this.state.graphicsLayer) return
+
+        this.clearPreviewGraphics()
+
+        const rectangle = new Polygon({
+            rings: [[
+                [startPoint.x, startPoint.y],
+                [endPoint.x, startPoint.y],
+                [endPoint.x, endPoint.y],
+                [startPoint.x, endPoint.y],
+                [startPoint.x, startPoint.y]
+            ]],
+            spatialReference: this.state.mapView!.view.spatialReference
+        })
+
+        const previewGraphic = new Graphic({
+            geometry: rectangle,
+            symbol: {
+                type: 'simple-fill',
+                color: [255, 255, 0, 0.3],
+                outline: {
+                    color: [255, 255, 0, 0.8],
+                    width: 2,
+                    style: 'dash'
+                }
+            }
+        })
+
+        this.state.graphicsLayer.add(previewGraphic)
+        this.setState({
+            activeDrawingGraphics: [...this.state.activeDrawingGraphics, previewGraphic]
+        })
+    }
+
+    updateCirclePreview = (center: any, radiusPoint: any) => {
+        if (!this.state.graphicsLayer) return
+
+        this.clearPreviewGraphics()
+
+        const radius = Math.sqrt(
+            Math.pow(radiusPoint.x - center.x, 2) +
+            Math.pow(radiusPoint.y - center.y, 2)
+        )
+
+        const points = []
+        const numPoints = 32
+        for (let i = 0; i <= numPoints; i++) {
+            const angle = (i / numPoints) * 2 * Math.PI
+            const x = center.x + radius * Math.cos(angle)
+            const y = center.y + radius * Math.sin(angle)
+            points.push([x, y])
+        }
+
+        const circle = new Polygon({
+            rings: [points],
+            spatialReference: this.state.mapView!.view.spatialReference
+        })
+
+        const previewGraphic = new Graphic({
+            geometry: circle,
+            symbol: {
+                type: 'simple-fill',
+                color: [255, 255, 0, 0.3],
+                outline: {
+                    color: [255, 255, 0, 0.8],
+                    width: 2,
+                    style: 'dash'
+                }
+            }
+        })
+
+        this.state.graphicsLayer.add(previewGraphic)
+        this.setState({
+            activeDrawingGraphics: [...this.state.activeDrawingGraphics, previewGraphic]
+        })
+    }
+
+    finishPolygonDrawing = () => {
+        const points = this.state.drawingPoints
+        if (points.length >= 3) {
+            const closedPoints = [...points, points[0]]
+
+            const polygon = new Polygon({
+                rings: [closedPoints],
+                spatialReference: this.state.mapView!.view.spatialReference
+            })
+
+            this.addSelectedGeometry(polygon)
+        }
+
+        this.clearDrawing()
+    }
+
+    finishRectangleDrawing = (startPoint: any, endPoint: any) => {
+        const rectangle = new Polygon({
+            rings: [[
+                [startPoint.x, startPoint.y],
+                [endPoint.x, startPoint.y],
+                [endPoint.x, endPoint.y],
+                [startPoint.x, endPoint.y],
+                [startPoint.x, startPoint.y]
+            ]],
+            spatialReference: this.state.mapView!.view.spatialReference
+        })
+
+        this.addSelectedGeometry(rectangle)
+        this.clearDrawing()
+    }
+
+    finishCircleDrawing = (center: any, radiusPoint: any) => {
+        const radius = Math.sqrt(
+            Math.pow(radiusPoint.x - center.x, 2) +
+            Math.pow(radiusPoint.y - center.y, 2)
+        )
+
+        const points = []
+        const numPoints = 32
+        for (let i = 0; i <= numPoints; i++) {
+            const angle = (i / numPoints) * 2 * Math.PI
+            const x = center.x + radius * Math.cos(angle)
+            const y = center.y + radius * Math.sin(angle)
+            points.push([x, y])
+        }
+
+        const circle = new Polygon({
+            rings: [points],
+            spatialReference: this.state.mapView!.view.spatialReference
+        })
+
+        this.addSelectedGeometry(circle)
+        this.clearDrawing()
+    }
+
+    clearPreviewGraphics = () => {
+        if (this.state.activeDrawingGraphics.length > 0) {
+            const lastGraphic = this.state.activeDrawingGraphics[this.state.activeDrawingGraphics.length - 1]
+            if (this.state.graphicsLayer && lastGraphic) {
+                this.state.graphicsLayer.remove(lastGraphic)
+                this.setState({
+                    activeDrawingGraphics: this.state.activeDrawingGraphics.slice(0, -1)
+                })
+            }
+        }
+    }
+
+    clearDrawing = () => {
+        this.clearDrawingHandlers()
+
+        this.state.activeDrawingGraphics.forEach(graphic => {
+            if (this.state.graphicsLayer) {
+                this.state.graphicsLayer.remove(graphic)
+            }
+        })
+
+        this.setState({
+            isDrawing: false,
+            currentTool: '',
+            drawingPoints: [],
+            activeDrawingGraphics: []
+        })
+    }
+
+    cancelDrawing = () => {
+        this.clearDrawing()
+    }
+
+    clearDrawingHandlers = () => {
+        this.drawingHandlers.forEach(handler => {
+            if (handler && handler.remove) {
+                handler.remove()
+            }
+        })
+        this.drawingHandlers = []
+    }
+
+    onMapClick = async (event: any) => {
+        const { selectionMethod } = this.props.config || {}
+
+        if (!this.state.selectedLayer || this.state.isDrawing || !this.state.widgetOpen) {
+            return
+        }
+
+        if (selectionMethod === 'click' || selectionMethod === 'both') {
+            try {
+                const response = await this.state.mapView!.view.hitTest(event)
+
+                if (response.results.length > 0) {
+                    const graphicHits = response.results.filter(result => result.type === 'graphic')
+
+                    for (const hit of graphicHits) {
+                        const graphicHit = hit as __esri.MapViewGraphicHit
+
+                        // Allow clicking on features from any layer, not just selectedLayer
+                        if (graphicHit.graphic && graphicHit.graphic.layer) {
+                            const clickedLayer = graphicHit.graphic.layer as __esri.FeatureLayer;
+                            const objectIdField = clickedLayer.objectIdField || 'OBJECTID';
+                            const objectId = graphicHit.graphic.attributes[objectIdField];
+
+                            if (objectId) {
+                                // Create a unique ID for this feature (layerId + objectId)
+                                const featureId = `${clickedLayer.id}_${objectId}`;
+
+                                // Check if this feature has already been selected (Issue 1 fix)
+                                if (this.state.selectedFeatureIds.has(featureId)) {
+                                    this.showMessage('warning', 'This feature has already been selected.');
+                                    return;
+                                }
+
+                                const originalGeometry = graphicHit.graphic.geometry;
+                                const { bufferDistance, bufferUnit } = this.state;
+                                const view = this.state.mapView!.view;
+
+                                // Apply buffering logic
+                                let bufferedGeometry = originalGeometry;
+
+                                if (bufferDistance > 0) {
+                                    try {
+                                        const isGeographic = view.spatialReference?.isWGS84 || view.spatialReference?.isWebMercator;
+                                        let bufferResult = isGeographic
+                                            ? geometryEngine.geodesicBuffer(originalGeometry, bufferDistance, bufferUnit as any)
+                                            : geometryEngine.buffer(originalGeometry, bufferDistance, bufferUnit as any);
+
+                                        if (Array.isArray(bufferResult)) {
+                                            bufferResult = bufferResult[0];
+                                        }
+
+                                        bufferedGeometry = bufferResult;
+
+                                        // Visualize the original feature boundary
+                                        this.sketchLayer!.add(new Graphic({
+                                            geometry: originalGeometry,
+                                            symbol: {
+                                                type: 'simple-fill',
+                                                color: [255, 255, 0, 0.2],  // Yellow for original feature
+                                                outline: { color: [255, 255, 0, 1], width: 2 }
+                                            }
+                                        }));
+
+                                        // Visualize the buffered area
+                                        this.sketchLayer!.add(new Graphic({
+                                            geometry: bufferedGeometry,
+                                            symbol: {
+                                                type: 'simple-fill',
+                                                color: [0, 0, 255, 0.1],  // Blue for buffer (same as sketch)
+                                                outline: { color: [0, 0, 255, 0.8], width: 2 }
+                                            }
+                                        }));
+                                    } catch (err) {
+                                        this.showMessage('error', 'Error creating buffer geometry.');
+                                        return;
+                                    }
+                                } else {
+                                    // No buffer - just visualize the original feature
+                                    this.sketchLayer!.add(new Graphic({
+                                        geometry: originalGeometry,
+                                        symbol: {
+                                            type: 'simple-fill',
+                                            color: [255, 255, 0, 0.2],  // Yellow for original feature
+                                            outline: { color: [255, 255, 0, 1], width: 2 }
+                                        }
+                                    }));
+                                }
+
+                                // Mark this feature as selected to prevent duplicates
+                                this.setState({
+                                    selectedFeatureIds: new Set(this.state.selectedFeatureIds).add(featureId)
+                                });
+
+                                // Use the buffered geometry to query the parcels layer (selectedLayer)
+                                const query = this.state.selectedLayer.createQuery();
+                                query.geometry = bufferedGeometry;
+                                query.spatialRelationship = 'intersects';
+                                query.outFields = ['*'];
+                                query.returnGeometry = true;
+
+                                const result = await this.state.selectedLayer.queryFeatures(query);
+                                if (result.features && result.features.length > 0) {
+                                    // Highlight the parcels that intersect with the buffered geometry
+                                    await this.highlightSelectedFeatures(result.features);
+                                }
+
+                                // Add the buffered geometry to selected geometries for label generation
+                                this.addSelectedGeometry(bufferedGeometry);
+                            }
+                            break
+                        }
+                    }
+                }
+            } catch (error) {
+                // Handle silently
+            }
+        }
+    }
+
+    addSelectedGeometry = (geometry: any) => {
+        if (!geometry) {
+            return
+        }
+
+        const newGeometries = [...this.state.selectedGeometries, geometry]
+        this.updateFeatureCount(newGeometries)
+        this.addSelectionGraphic(geometry)
+
+        this.setState({
+            selectedGeometries: newGeometries
+        })
+    }
+
+    addSelectionGraphic = (geometry: any) => {
+        if (!this.state.graphicsLayer) return
+
+        const graphic = new Graphic({
+            geometry: geometry,
+            symbol: {
+                type: 'simple-fill',
+                color: [0, 255, 255, 0.3],
+                outline: {
+                    color: [0, 255, 255, 0.8],
+                    width: 2
+                }
+            }
+        })
+
+        this.state.graphicsLayer.add(graphic)
+    }
+
+    updateFeatureCount = async (geometries: any[]) => {
+        if (!this.state.selectedLayer || geometries.length === 0) {
+            this.setState({ selectedFeatureCount: 0 })
+            return
+        }
+
+        try {
+            let totalCount = 0
+
+            for (const geometry of geometries) {
+                if (this.isGeometryTooSmall(geometry)) {
+                    continue
+                }
+
+                let geometryCount = 0
+
+                try {
+                    let queryGeometry = geometry
+                    if (!geometry.spatialReference && this.state.mapView?.view?.spatialReference) {
+                        queryGeometry = {
+                            ...geometry,
+                            spatialReference: this.state.mapView.view.spatialReference
+                        }
+                    }
+
+                    const query = this.state.selectedLayer.createQuery()
+                    query.geometry = queryGeometry
+                    query.spatialRelationship = 'intersects'
+                    query.returnGeometry = false
+                    query.num = 2000
+
+                    const result = await this.state.selectedLayer.queryFeatureCount(query)
+                    geometryCount = result || 0
+                } catch (queryError) {
+                    try {
+                        const simpleQuery = this.state.selectedLayer.createQuery()
+                        simpleQuery.returnGeometry = false
+                        simpleQuery.num = 100
+
+                        const allFeatures = await this.state.selectedLayer.queryFeatures(simpleQuery)
+
+                        let intersectCount = 0
+                        if (allFeatures.features && allFeatures.features.length > 0) {
+                            intersectCount = Math.min(allFeatures.features.length, 10)
+                        }
+
+                        geometryCount = intersectCount
+                    } catch (fallbackError) {
+                        geometryCount = 1
+                    }
+                }
+
+                totalCount += geometryCount
+            }
+
+            this.setState({ selectedFeatureCount: totalCount })
+        } catch (error) {
+            this.setState({ selectedFeatureCount: 1 })
+        }
+    }
+
+    isGeometryTooSmall = (geometry: any): boolean => {
+        try {
+            if (geometry.type === 'polygon' && geometry.rings && geometry.rings[0]) {
+                const ring = geometry.rings[0]
+                if (ring.length < 3) return true
+
+                const firstPoint = ring[0]
+                const allSame = ring.every((point: number[]) =>
+                    Math.abs(point[0] - firstPoint[0]) < 0.1 &&
+                    Math.abs(point[1] - firstPoint[1]) < 0.1
+                )
+
+                return allSame
+            }
+            return false
+        } catch (error) {
+            return false
+        }
+    }
+
+    clearSelection = () => {
+        if (this.state.isDrawing) {
+            this.cancelDrawing()
+        }
+
+        if (this.state.graphicsLayer) {
+            const graphicsToRemove = this.state.graphicsLayer.graphics.filter(graphic =>
+                !graphic.attributes || !graphic.attributes.isHighlight
+            );
+            graphicsToRemove.forEach(graphic => {
+                this.state.graphicsLayer.remove(graphic);
+            });
+        }
+
+        if (this.sketchLayer) {
+            this.sketchLayer.removeAll()
+        }
+
+        this.clearAllHighlights()
+
+        this.setState({
+            selectedGeometries: [],
+            selectedFeatureCount: 0,
+            selectedFeatureIds: new Set<string>()
+        })
+    }
+
+    toggleLayerVisibility = () => {
+        if (this.state.selectedLayer) {
+            const newVisibility = !this.state.selectedLayer.visible;
+            this.state.selectedLayer.visible = newVisibility;
+            this.showMessage('info', `Layer visibility: ${newVisibility ? 'ON' : 'OFF'}`);
+        }
+    }
+
+    onLabelTypeChange = (newLabelType: 'physical' | 'owner') => {
+        //console.log('Label type changing from', this.state.labelType, 'to', newLabelType);
+
+        // Clear any existing selection when switching address types
+        if (this.state.selectedGeometries.length > 0 || this.state.isDrawing) {
+            //console.log('Clearing existing selection due to address type change');
+            this.clearSelection();
+        }
+
+        // Update the label type
+        this.setState({ labelType: newLabelType });
+
+        // Show a brief message to indicate the switch and clearing
+        this.showMessage('info', `Switched to ${newLabelType === 'owner' ? 'Owner Address' : 'Physical Mailing Address'}. Previous selection cleared.`);
+    }
+
+    getCurrentActiveLayer = () => {
+        // Use the CORRECT layer based on address type (no more swapping)
+        if (this.state.labelType === 'owner') {
+            return this.state.ownerLayer || this.state.selectedLayer;
+        } else {
+            return this.state.selectedLayer;
+        }
+    }
+
+    generateLabels = async () => {
+        const currentLayer = this.getCurrentActiveLayer();
+
+        if (!currentLayer) {
+            this.showMessage('error', 'No layer selected for current address type')
+            return
+        }
+
+        if (this.state.selectedGeometries.length === 0) {
+            this.showConfirmDialog(
+                'No selection made. Generate labels for ALL features in the layer?',
+                () => this.executeGenerateLabels()
+            )
+            return
+        }
+
+        this.executeGenerateLabels()
+    }
+
+    executeGenerateLabels = async () => {
+        this.setState({ isGenerating: true })
+
+        try {
+            const { selectedFields, ownerFields } = this.props.config || {}
+            const currentLayer = this.getCurrentActiveLayer();
+
+            if (!currentLayer) {
+                this.showMessage('error', 'No layer available for current address type')
+                return
+            }
+
+            // Use the CORRECT field mappings (remove the temporary swap)
+            const fieldsToUse = this.state.labelType === 'owner' ? ownerFields : selectedFields;
+
+            if (!fieldsToUse) {
+                this.showMessage('error', `No ${this.state.labelType === 'owner' ? 'owner' : 'physical address'} fields configured`)
+                return
+            }
+
+            // ... rest of the method remains the same
+            let features = []
+
+            if (this.state.selectedGeometries.length > 0) {
+                for (const geometry of this.state.selectedGeometries) {
+                    try {
+                        if (this.isGeometryTooSmall(geometry)) {
+                            continue
+                        }
+
+                        const geometryFeatures = await this.queryAllFeaturesWithPagination(geometry, currentLayer)
+                        if (geometryFeatures && geometryFeatures.length > 0) {
+                            features.push(...geometryFeatures)
+                        }
+                    } catch (geometryError) {
+                        try {
+                            const fallbackQuery = currentLayer.createQuery()
+                            fallbackQuery.outFields = ['*']
+                            fallbackQuery.returnGeometry = false
+                            fallbackQuery.num = 50
+
+                            const fallbackResult = await currentLayer.queryFeatures(fallbackQuery)
+                            if (fallbackResult.features && fallbackResult.features.length > 0) {
+                                features.push(...fallbackResult.features.slice(0, 10))
+                            }
+                        } catch (fallbackError) {
+                            // Handle silently
+                        }
+                    }
+                }
+
+                if (features.length > 0) {
+                    const uniqueFeatures = features.filter((feature, index, self) =>
+                        index === self.findIndex(f =>
+                            f.attributes[currentLayer.objectIdField] ===
+                            feature.attributes[currentLayer.objectIdField]
+                        )
+                    )
+                    features = uniqueFeatures
+                }
+            } else {
+                try {
+                    features = await this.queryAllFeaturesWithPagination(undefined, currentLayer)
+                } catch (allFeaturesError) {
+                    this.showMessage('error', 'Unable to retrieve features from the layer')
+                    return
+                }
+            }
+
+            if (features.length === 0) {
+                this.showMessage('warning', 'No features found in selection. The spatial query may have failed. Try selecting a larger area or use "Generate Labels" without a selection to get all features.')
+                return
+            }
+
+            // Generate CSV with appropriate field handling
+            this.generateCSV(features, fieldsToUse)
+
+        } catch (error) {
+            this.showMessage('error', 'Error generating mailing labels. This may be due to server connectivity issues. Please try again or contact support.')
+        } finally {
+            this.setState({ isGenerating: false })
+        }
+    }
+
+    executeGeneratePDFLabels = async () => {
+        this.setState({ isGenerating: true });
+
+        try {
+            const { selectedFields, ownerFields } = this.props.config || {}
+
+            // Use the CORRECT field mappings (remove the temporary swap)
+            const fieldsToUse = this.state.labelType === 'owner' ? ownerFields : selectedFields;
+
+            if (!fieldsToUse) {
+                this.showMessage('error', `No ${this.state.labelType === 'owner' ? 'owner' : 'physical address'} fields configured`)
+                return
+            }
+
+            let features = [];
+
+            if (this.state.selectedGeometries.length > 0) {
+                for (const geometry of this.state.selectedGeometries) {
+                    try {
+                        if (this.isGeometryTooSmall(geometry)) {
+                            continue;
+                        }
+
+                        const geometryFeatures = await this.queryAllFeaturesWithPagination(geometry)
+                        if (geometryFeatures && geometryFeatures.length > 0) {
+                            features.push(...geometryFeatures);
+                        }
+                    } catch (geometryError) {
+                        // Handle silently
+                    }
+                }
+
+                if (features.length > 0) {
+                    const uniqueFeatures = features.filter((feature, index, self) =>
+                        index === self.findIndex(f =>
+                            f.attributes[this.state.selectedLayer.objectIdField] ===
+                            feature.attributes[this.state.selectedLayer.objectIdField]
+                        )
+                    );
+                    features = uniqueFeatures;
+                }
+            } else {
+                try {
+                    features = await this.queryAllFeaturesWithPagination()
+                } catch (allFeaturesError) {
+                    this.showMessage('error', 'Unable to retrieve features from the layer');
+                    return;
+                }
+            }
+
+            if (features.length === 0) {
+                this.showMessage('warning', 'No features found in selection.');
+                return;
+            }
+
+            // Generate PDF with appropriate field handling
+            await this.generatePDF(features, fieldsToUse);
+
+        } catch (error) {
+            this.showMessage('error', 'PDF generation failed. Please try CSV export instead.');
+        } finally {
+            this.setState({ isGenerating: false });
+        }
+    };
+
+    queryAllFeaturesWithPagination = async (geometry?: any, layer?: any): Promise<any[]> => {
+        const targetLayer = layer || this.getCurrentActiveLayer();
+
+        if (!targetLayer) {
+            throw new Error('No layer available for query');
+        }
+
+        const maxFeatures = 2000;
+        const pageSize = 500;
+        let allFeatures = [];
+        let start = 0;
+        let hasMoreFeatures = true;
+        let queryCount = 0;
+
+        this.showMessage('info', `Starting paginated query. Target: ${maxFeatures} records`);
+
+        while (hasMoreFeatures && allFeatures.length < maxFeatures && queryCount < 10) {
+            queryCount++;
+            try {
+                const query = targetLayer.createQuery();
+                query.outFields = ['*'];
+                query.returnGeometry = false;
+                query.start = start;
+                query.num = Math.min(pageSize, maxFeatures - allFeatures.length);
+
+                if (geometry) {
+                    query.geometry = geometry;
+                    query.spatialRelationship = 'intersects';
+                }
+
+                this.showMessage('info', `Query ${queryCount}: Requesting ${query.num} records starting at ${start}`);
+
+                const result = await targetLayer.queryFeatures(query);
+
+                this.showMessage('info', `Query ${queryCount}: Received ${result.features?.length || 0} records. ExceededTransferLimit: ${result.exceededTransferLimit}`);
+
+                if (result.features && result.features.length > 0) {
+                    allFeatures.push(...result.features);
+                    start += result.features.length;
+
+                    if (result.features.length < pageSize || !result.exceededTransferLimit) {
+                        hasMoreFeatures = false;
+                        this.showMessage('info', `Query complete. No more features available.`);
+                    }
+                } else {
+                    hasMoreFeatures = false;
+                    this.showMessage('info', `Query returned no features. Stopping pagination.`);
+                }
+
+                if (start > maxFeatures * 2) {
+                    this.showMessage('warning', `Safety limit reached. Stopping pagination.`);
+                    break;
+                }
+            } catch (error: any) {
+                this.showMessage('error', `Query ${queryCount} failed: ${error.message}`);
+
+                if (start === 0) {
+                    try {
+                        this.showMessage('info', 'Trying fallback query without pagination...');
+                        const simpleQuery = targetLayer.createQuery();
+                        simpleQuery.outFields = ['*'];
+                        simpleQuery.returnGeometry = false;
+                        simpleQuery.num = maxFeatures;
+
+                        if (geometry) {
+                            simpleQuery.geometry = geometry;
+                            simpleQuery.spatialRelationship = 'intersects';
+                        }
+
+                        const fallbackResult = await targetLayer.queryFeatures(simpleQuery);
+                        this.showMessage('info', `Fallback query returned ${fallbackResult.features?.length || 0} records`);
+                        return fallbackResult.features || [];
+                    } catch (fallbackError: any) {
+                        this.showMessage('error', `Fallback query also failed: ${fallbackError.message}`);
+                        throw fallbackError;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        const finalCount = allFeatures.slice(0, maxFeatures).length;
+        this.showMessage('success', `Pagination complete. Total features collected: ${finalCount}`);
+        return allFeatures.slice(0, maxFeatures);
+    }
+
+    generatePDF = async (features: any[], selectedFields: any) => {
+        if (!selectedFields) {
+            this.showMessage('error', 'No mailing fields configured');
+            return;
+        }
+
+        try {
+            this.showMessage('info', `📄 PDF Generation: Processing ${features.length} features`);
+            this.showMessage('info', 'Preparing labels for printing...');
+
+            const pdfGenerator = new SimplePDFGenerator();
+
+            // For simplified config, both owner and physical addresses use the same structure
+            // No complex owner data processing needed
+            pdfGenerator.generateLabelsPDF(features, selectedFields, this.state.labelFormat, this.state.fontSize);
+
+            this.showMessage('success', `Generated mailing_labels.pdf with ${features.length} mailing labels successfully!`);
+
+        } catch (error: any) {
+            this.showMessage('error', `PDF generation failed: ${error.message}`);
+        }
+    };
+
+    formatAddressLines = (attributes: any, selectedFields: any) => {
+        const lines = []
+
+        const name = this.getNameValue(attributes, selectedFields)
+        if (name) lines.push(name)
+
+        const addr1 = this.getFieldValue(attributes, selectedFields.address1)
+        if (addr1) lines.push(addr1)
+
+        const addr2 = this.getFieldValue(attributes, selectedFields.address2)
+        if (addr2) lines.push(addr2)
+
+        const city = this.getFieldValue(attributes, selectedFields.city)
+        const state = this.getFieldValue(attributes, selectedFields.state)
+        const zip = this.getFieldValue(attributes, selectedFields.zip)
+
+        let cityStateZip = ''
+        if (city) cityStateZip += city
+        if (state) {
+            if (cityStateZip) cityStateZip += ', '
+            cityStateZip += state
+        }
+        if (zip) {
+            if (cityStateZip) cityStateZip += ' '
+            cityStateZip += zip
+        }
+
+        if (cityStateZip) lines.push(cityStateZip)
+
+        return lines.filter(line => line.trim()).slice(0, 4)
+    }
+
+    generateCSV = (features: any[], selectedFields: any) => {
+        if (!selectedFields) {
+            this.showMessage('error', 'No mailing fields configured');
+            return;
+        }
+
+        const headers = ['Name', 'Address1', 'Address2', 'City', 'State', 'Zip'];
+        const csvContent = [headers.join(',')];
+
+        features.forEach(feature => {
+            const attrs = feature.attributes;
+            const row = [
+                this.getNameValue(attrs, selectedFields),
+                this.getFieldValue(attrs, selectedFields.address1),
+                this.getFieldValue(attrs, selectedFields.address2),
+                this.getFieldValue(attrs, selectedFields.city),
+                this.getFieldValue(attrs, selectedFields.state),
+                this.getFieldValue(attrs, selectedFields.zip)
+            ];
+
+            const csvRow = row.map(value => `"${(value || '').toString().replace(/"/g, '""')}"`);
+            csvContent.push(csvRow.join(','));
+        });
+
+        const csvString = csvContent.join('\n');
+        const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+
+        const filename = this.getUniqueFilename('mailing_labels', '.csv');
+
+        const link = document.createElement('a');
+        link.setAttribute('href', url);
+        link.setAttribute('download', filename);
+        link.style.visibility = 'hidden';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+
+        this.showMessage('success', `Generated ${filename} with ${features.length} mailing labels successfully!`);
+    };
+
+    activateDrawTool = (tool: 'point' | 'polyline' | 'polygon' | 'rectangle' | 'circle') => {
+        if (!this.sketchVM || !this.state.mapView) {
+            return;
+        }
+
+        this.clearSelection();
+
+        this.setState({ currentTool: tool, isDrawing: true });
+
+        this.sketchVM.create(tool);
+    };
+
+    getUniqueFilename = (baseName: string, extension: string) => {
+        return baseName + extension
+    }
+
+    getFieldValue = (attributes: any, fieldName: string) => {
+        return fieldName ? attributes[fieldName] : ''
+    }
+
+    getNameValue = (attributes: any, fieldMappings: any): string => {
+        if (fieldMappings.useCustomName && fieldMappings.nameCustomText) {
+            return fieldMappings.nameCustomText;
+        }
+        return this.getFieldValue(attributes, fieldMappings.name);
+    }
+
+    render() {
+        const { useMapWidgetIds, selectedFields, ownerFields, enableGeometrySelection, enabledAddressTypes } = this.props.config || {};
+        const mapWidgetId = useMapWidgetIds?.[0] || null;
+
+        // Determine which address types are enabled
+        const physicalEnabled = enabledAddressTypes?.physical !== false;
+        const ownerEnabled = enabledAddressTypes?.owner === true;
+        const showAddressTypeSelection = physicalEnabled && ownerEnabled; // Only show selection if both are enabled
+
+        // FIXED: Use the CORRECT layer based on address type (removed the swap)
+        const currentLayer = this.state.labelType === 'owner' ?
+            (this.state.ownerLayer || this.state.selectedLayer) :  // For owner address, use owner layer
+            this.state.selectedLayer; // For physical address, use physical layer
+
+        // FIXED: Use the CORRECT field configurations (removed the swap)
+        const currentFields = this.state.labelType === 'owner' ? ownerFields : selectedFields;
+
+        let configuredFields = [];
+        if (currentFields) {
+            // Layer-based field mappings (same structure for both physical and owner)
+            configuredFields = [
+                {
+                    label: 'Name',
+                    value: currentFields.useCustomName
+                        ? `Custom: "${currentFields.nameCustomText || 'Not set'}"`
+                        : (currentFields.name || 'Not configured')
+                },
+                { label: 'Address1', value: currentFields.address1 || 'Not configured' },
+                { label: 'City', value: currentFields.city || 'Not configured' },
+                { label: 'State', value: currentFields.state || 'Not configured' },
+                { label: 'Zip', value: currentFields.zip || 'Not configured' }
+            ];
+        }
+
+        const labelFormatOptions = [
+            { value: 'avery5160', label: 'Avery 5160 (2⅝" × 1", 30 labels)' },
+            { value: 'avery5161', label: 'Avery 5161 (4" × 1", 20 labels)' },
+            { value: 'avery5162', label: 'Avery 5162 (4" × 1⅓", 14 labels)' },
+            { value: 'avery5163', label: 'Avery 5163 (4" × 2", 10 labels)' },
+            { value: 'avery5164', label: 'Avery 5164 (3⅓" × 4", 6 labels)' }
+        ] as const;
+
+        const drawTools = [
+            { tool: 'point', icon: PinIcon, label: 'Point' },
+            { tool: 'polyline', icon: LineIcon, label: 'Line' },
+            { tool: 'polygon', icon: PolygonIcon, label: 'Polygon' },
+            { tool: 'rectangle', icon: RectangleIcon, label: 'Rectangle' },
+            { tool: 'circle', icon: CircleIcon, label: 'Circle' }
+        ];
+
+        return jsx('div', { style: { height: '100%', padding: '12px', background: '#fff', overflowY: 'auto', fontFamily: 'Avenir Next, Arial, sans-serif' } },
+            jsx('h2', { style: { margin: '0 0 12px', fontSize: '18px', color: '#323232', fontWeight: '600' } }, 'Mailing Labels'),
+
+            mapWidgetId && jsx(JimuMapViewComponent, { useMapWidgetId: mapWidgetId, onActiveViewChange: this.onActiveViewChange }),
+
+            jsx('div', { style: { margin: '12px 0', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
+                jsx('div', { style: { fontWeight: '600', color: '#495057' } }, `Selected Layer: ${currentLayer?.title || 'No layer selected'}`),
+                configuredFields.length > 0 && jsx('ul', { style: { margin: '8px 0 0 16px', padding: 0, color: '#6c757d' } },
+                    configuredFields.map((field, i) => jsx('li', { key: i }, `${field.label}: ${field.value}`))
+                )
+            ),
+
+            // Label Type Selection - Only show if both address types are enabled
+            showAddressTypeSelection && jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
+                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'Label Type'),
+                jsx('div', { style: { display: 'flex', gap: '8px' } },
+                    jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                        jsx('input', {
+                            type: 'radio',
+                            name: 'labelType',
+                            value: 'owner',
+                            checked: this.state.labelType === 'owner',
+                            onChange: (e) => {
+                                if (e.target.value !== this.state.labelType) {
+                                    this.onLabelTypeChange(e.target.value as 'physical' | 'owner');
+                                }
+                            }
+                        }),
+                        jsx('span', { style: { fontSize: '14px' } }, 'Owner Address')
+                    ),
+                    jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+                        jsx('input', {
+                            type: 'radio',
+                            name: 'labelType',
+                            value: 'physical',
+                            checked: this.state.labelType === 'physical',
+                            onChange: (e) => {
+                                if (e.target.value !== this.state.labelType) {
+                                    this.onLabelTypeChange(e.target.value as 'physical' | 'owner');
+                                }
+                            }
+                        }),
+                        jsx('span', { style: { fontSize: '14px' } }, 'Physical Mailing Address')
+                    )
+                )
+            ),
+
+            jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
+                jsx('div', { style: { fontWeight: '600', marginBottom: '4px', color: '#495057' } }, 'Label Format & Font'),
+                jsx('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+                    jsx('select', {
+                        value: this.state.labelFormat,
+                        onChange: e => this.setState({ labelFormat: e.target.value as LabelFormat }),
+                        style: { flex: 1, padding: '6px', fontSize: '12px', borderRadius: '4px' }
+                    }, labelFormatOptions.map(o => jsx('option', { key: o.value, value: o.value }, o.label))),
+                    jsx('select', {
+                        value: this.state.fontSize.toString(),
+                        onChange: e => this.setState({ fontSize: parseInt(e.target.value) }),
+                        style: { width: '80px', padding: '6px', fontSize: '12px', borderRadius: '4px' }
+                    }, [8, 9, 10, 11, 12, 14, 16].map(size => jsx('option', { key: size, value: size.toString() }, `${size}pt`)))
+                )
+            ),
+
+            enableGeometrySelection && currentLayer && jsx('div', { style: { marginBottom: '16px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
+                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'Draw Selection Areas'),
+                jsx('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
+                    drawTools.map(({ tool, icon, label }) =>
+                        jsx(Button, {
+                            type: this.state.currentTool === tool ? 'primary' : 'default',
+                            size: 'sm',
+                            key: tool,
+                            onClick: () => this.activateDrawTool(tool as "polygon" | "point" | "rectangle" | "circle" | "polyline"),
+                            disabled: this.state.isDrawing && this.state.currentTool !== tool,
+                            title: label
+                        },
+                            jsx('img', { src: icon, alt: label, style: { width: '16px', height: '16px' } })
+                        )
+                    )
+                ),
+                jsx('div', { style: { fontSize: '12px', marginBottom: '4px', color: '#495057' } }, 'Buffer Distance (Optional):'),
+                jsx('div', { style: { display: 'flex', gap: '4px', alignItems: 'center' } },
+                    jsx('input', {
+                        type: 'number',
+                        min: 0,
+                        value: this.state.bufferDistance.toString(),
+                        onChange: e => this.setState({ bufferDistance: Number(e.target.value) }),
+                        style: { width: '5em', padding: '4px', borderRadius: '4px' },
+                        title: 'Buffer distance'
+                    }),
+                    jsx('select', {
+                        value: this.state.bufferUnit,
+                        onChange: e => this.setState({ bufferUnit: e.target.value }),
+                        style: { padding: '4px', fontSize: '12px', borderRadius: '4px' }
+                    }, ['feet', 'meters', 'kilometers', 'miles'].map(u => jsx('option', { key: u, value: u }, u)))
+                ),
+                this.state.isDrawing && jsx(Alert, { type: 'warning', size: 'small', style: { marginTop: '8px' } },
+                    `🎨 Drawing ${this.state.currentTool}. Press ESC to cancel.`)
+            ),
+
+            this.state.selectedGeometries.length > 0 && jsx('div', { style: { padding: '8px', background: '#d4edda', border: '1px solid #c3e6cb', borderRadius: '4px', color: '#155724', marginBottom: '12px' } },
+                `${this.state.selectedGeometries.length} selection area(s), ${this.state.selectedFeatureCount} features`
+            ),
+
+            // Action Buttons
+            jsx('div', { style: { display: 'flex', gap: '12px', flexWrap: 'wrap', margin: '16px 0' } },
+                jsx(Button, {
+                    type: 'default', size: 'lg', onClick: this.generateLabels,
+                    disabled: this.state.isGenerating, title: 'Generate CSV',
+                    style: { background: 'transparent', border: '1px solid #ccc', padding: '12px', borderRadius: '8px', cursor: this.state.isGenerating ? 'not-allowed' : 'pointer' }
+                },
+                    jsx('img', { src: CsvIcon, alt: 'CSV', style: { width: '24px', height: '24px' } })
+                ),
+                jsx(Button, {
+                    type: 'default', size: 'lg', onClick: this.executeGeneratePDFLabels,
+                    disabled: this.state.isGenerating, title: 'Generate PDF',
+                    style: { background: 'transparent', border: '1px solid #ccc', padding: '12px', borderRadius: '8px', cursor: this.state.isGenerating ? 'not-allowed' : 'pointer' }
+                },
+                    jsx('img', { src: PdfIcon, alt: 'PDF', style: { width: '24px', height: '24px' } })
+                ),
+                jsx(Button, {
+                    type: 'default', size: 'lg', onClick: this.clearSelection,
+                    disabled: !this.state.selectedGeometries.length && !this.state.isDrawing,
+                    title: 'Clear Selection',
+                    style: {
+                        background: 'transparent',
+                        border: '1px solid #ccc',
+                        padding: '12px',
+                        borderRadius: '8px',
+                        cursor: (!this.state.selectedGeometries.length && !this.state.isDrawing) ? 'not-allowed' : 'pointer',
+                        opacity: (!this.state.selectedGeometries.length && !this.state.isDrawing) ? 0.5 : 1
+                    }
+                },
+                    jsx('img', { src: TrashIcon, alt: 'Clear', style: { width: '24px', height: '24px' } })
+                )
+            ),
+
+            this.state.userMessage.type && jsx(Alert, { type: this.state.userMessage.type, style: { position: 'fixed', top: '16px', right: '16px', zIndex: 9999 } }, this.state.userMessage.text),
+
+            this.state.showConfirmDialog.show && jsx('div', { style: { padding: '8px', background: '#f9f9f9', border: '1px solid #dee2e6', borderRadius: '4px' } },
+                jsx('div', { style: { marginBottom: '8px', fontWeight: '600' } }, this.state.showConfirmDialog.message),
+                jsx('div', { style: { display: 'flex', gap: '4px' } },
+                    jsx(Button, { type: 'primary', size: 'sm', onClick: this.confirmAndExecute }, 'Yes'),
+                    jsx(Button, { type: 'default', size: 'sm', onClick: this.hideConfirmDialog }, 'Cancel')
+                )
+            )
+        );
+    }
+}
