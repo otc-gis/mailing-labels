@@ -200,6 +200,11 @@ interface State {
     widgetOpen: boolean
     // Label type selection
     labelType: 'physical' | 'owner'
+    originalPopupSettings?: {  // Add this
+        popupEnabled: boolean
+        autoCloseEnabled: boolean
+        highlightOptions: any
+    }
 }
 
 export default class MailingLabelWidget extends React.PureComponent<AllWidgetProps<Config>, State> {
@@ -339,11 +344,29 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
             view.popupEnabled = true;
 
+        // Restore original popup settings instead of hardcoded values
+        if (this.state.originalPopupSettings) {
+            view.popupEnabled = this.state.originalPopupSettings.popupEnabled;
+
+            if (view.popup && "autoCloseEnabled" in view.popup) {
+                view.popup.autoCloseEnabled = this.state.originalPopupSettings.autoCloseEnabled;
+            }
+
+            view.highlightOptions = this.state.originalPopupSettings.highlightOptions;
+        } else {
+            // Fallback to defaults if original settings weren't captured
+            view.popupEnabled = true;
             if (view.popup && "autoCloseEnabled" in view.popup) {
                 view.popup.autoCloseEnabled = true;
             }
+            view.highlightOptions = {
+                color: [0, 255, 255, 1],
+                fillOpacity: 0.0,
+                haloOpacity: 0.8
+            };
+        }
 
-            this.clearAllHighlights();
+        this.clearAllHighlights();  // Keep this line
 
             view.highlightOptions = {
                 color: [0, 255, 255, 1],
@@ -624,6 +647,15 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     onActiveViewChange = (jimuMapView: JimuMapView) => {
         if (jimuMapView) {
             const view = jimuMapView.view;
+
+            // Store original settings before modifying them
+            this.setState({
+                originalPopupSettings: {
+                    popupEnabled: view.popupEnabled,
+                    autoCloseEnabled: view.popup?.autoCloseEnabled,
+                    highlightOptions: { ...view.highlightOptions }
+                }
+            });            
 
             view.popupEnabled = false;
 
