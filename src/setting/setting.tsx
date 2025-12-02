@@ -38,6 +38,8 @@ interface Config {
     defaultAddressType?: 'physical' | 'owner'
     enableGeometrySelection?: boolean
     selectionMethod?: 'click' | 'draw' | 'both'
+    bufferDistance?: number
+    bufferUnit?: string
 }
 
 interface State {
@@ -85,7 +87,9 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                 },
                 defaultAddressType: 'physical',
                 enableGeometrySelection: false,
-                selectionMethod: 'click'
+                selectionMethod: 'click',
+                bufferDistance: 0,
+                bufferUnit: 'feet'
             },
             availableLayers: [],
             availableFields: [],
@@ -687,7 +691,9 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
             enabledAddressTypes = { physical: true, owner: true },
             defaultAddressType = 'physical',
             enableGeometrySelection = false,
-            selectionMethod = 'click'
+            selectionMethod = 'click',
+            bufferDistance = 0,
+            bufferUnit = 'feet'
         } = config
 
         // Handle both regular array and ImmutableArray for useMapWidgetIds
@@ -917,6 +923,33 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                                 <Option value="both">Both Click and Draw</Option>
                                             </Select>
                                         </SettingRow>
+
+                                        <SettingRow>
+                                            <Label>Default Buffer Distance:</Label>
+                                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                                <NumericInput
+                                                    min={0}
+                                                    value={config.bufferDistance || 0}
+                                                    onChange={(value) => this.updateConfig({ bufferDistance: value })}
+                                                    style={{ width: '100px' }}
+                                                />
+                                                <Select
+                                                    value={config.bufferUnit || 'feet'}
+                                                    onChange={(evt) => this.updateConfig({ bufferUnit: evt.target.value })}
+                                                    style={{ width: '120px' }}
+                                                >
+                                                    <Option value="feet">Feet</Option>
+                                                    <Option value="meters">Meters</Option>
+                                                    <Option value="kilometers">Kilometers</Option>
+                                                    <Option value="miles">Miles</Option>
+                                                </Select>
+                                            </div>
+                                        </SettingRow>
+                                        <SettingRow>
+                                            <div style={{ fontSize: '11px', color: '#6c757d', marginTop: '-8px' }}>
+                                                💡 This will be the default buffer distance when the app starts. Users can change it in the widget.
+                                            </div>
+                                        </SettingRow>
                                     </>
                                 )}
                             </SettingSection>
@@ -949,9 +982,16 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                     )}
 
                                     {enableGeometrySelection && (
-                                        <div style={{ marginBottom: '8px' }}>
-                                            <strong>🎨 Geometry Selection:</strong> Enabled ({selectionMethod})
-                                        </div>
+                                        <>
+                                            <div style={{ marginBottom: '8px' }}>
+                                                <strong>🎨 Geometry Selection:</strong> Enabled ({selectionMethod})
+                                            </div>
+                                            {(config.bufferDistance || 0) > 0 && (
+                                                <div style={{ marginBottom: '8px' }}>
+                                                    <strong>📏 Default Buffer:</strong> {config.bufferDistance} {config.bufferUnit}
+                                                </div>
+                                            )}
+                                        </>
                                     )}
                                 </div>
                             </SettingSection>

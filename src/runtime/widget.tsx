@@ -245,8 +245,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             activeDrawingGraphics: [],
             userMessage: { type: null, text: '' },
             showConfirmDialog: { show: false, message: '', onConfirm: () => { } },
-            bufferDistance: 0,
-            bufferUnit: 'feet',
+            bufferDistance: props.config?.bufferDistance || 0,
+            bufferUnit: props.config?.bufferUnit || 'feet',
             highlightHandles: [],
             selectedFeatures: [],
             selectedFeatureIds: new Set<string>(),
@@ -1340,16 +1340,16 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                                     queryGeometry = clickPoint;
                                     bufferedGeometry = clickPoint;
 
-                                    // Visualize the click point
-                                    this.sketchLayer!.add(new Graphic({
-                                        geometry: clickPoint,
-                                        symbol: {
-                                            type: 'simple-marker',
-                                            color: [255, 255, 0, 0.8],
-                                            size: 10,
-                                            outline: { color: [255, 0, 0, 1], width: 2 }
-                                        }
-                                    }));
+                                    // // Visualize the click point
+                                    // this.sketchLayer!.add(new Graphic({
+                                    //     geometry: clickPoint,
+                                    //     symbol: {
+                                    //         type: 'simple-marker',
+                                    //         color: [255, 255, 0, 0.8],
+                                    //         size: 10,
+                                    //         outline: { color: [255, 0, 0, 1], width: 2 }
+                                    //     }
+                                    // }));
                                 }
 
                                 // Mark this feature as selected to prevent duplicates
@@ -1990,12 +1990,12 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
             mapWidgetId && jsx(JimuMapViewComponent, { useMapWidgetId: mapWidgetId, onActiveViewChange: this.onActiveViewChange }),
 
-            jsx('div', { style: { margin: '12px 0', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
-                jsx('div', { style: { fontWeight: '600', color: '#495057' } }, `Selected Layer: ${currentLayer?.title || 'No layer selected'}`),
-                configuredFields.length > 0 && jsx('ul', { style: { margin: '8px 0 0 16px', padding: 0, color: '#6c757d' } },
-                    configuredFields.map((field, i) => jsx('li', { key: i }, `${field.label}: ${field.value}`))
-                )
-            ),
+            // jsx('div', { style: { margin: '12px 0', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
+            //     jsx('div', { style: { fontWeight: '600', color: '#495057' } }, `Selected Layer: ${currentLayer?.title || 'No layer selected'}`),
+            //     configuredFields.length > 0 && jsx('ul', { style: { margin: '8px 0 0 16px', padding: 0, color: '#6c757d' } },
+            //         configuredFields.map((field, i) => jsx('li', { key: i }, `${field.label}: ${field.value}`))
+            //     )
+            // ),
 
             // Label Type Selection - Only show if both address types are enabled
             showAddressTypeSelection && jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
