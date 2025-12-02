@@ -516,7 +516,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         }
 
         try {
-            this.clearAllHighlights();
+            // Don't clear existing highlights - accumulate them instead
 
             const originalVisibility = this.state.selectedLayer.visible;
             if (!this.state.selectedLayer.visible) {
@@ -537,9 +537,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             }
 
             if (highlightHandle) {
+                // Append new highlight handle to existing handles instead of replacing
                 this.setState({
-                    highlightHandles: [highlightHandle],
-                    selectedFeatures: features
+                    highlightHandles: [...this.state.highlightHandles, highlightHandle],
+                    selectedFeatures: [...this.state.selectedFeatures, ...features]
                 });
 
                 this.addFallbackHighlightGraphics(features);
@@ -1290,8 +1291,12 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                                 const { bufferDistance, bufferUnit } = this.state;
                                 const view = this.state.mapView!.view;
 
+                                // Get the click point from the event
+                                const clickPoint = view.toMap({ x: event.x, y: event.y });
+
                                 // Apply buffering logic
-                                let bufferedGeometry = originalGeometry;
+                                let bufferedGeometry;
+                                let queryGeometry;
 
                                 if (bufferDistance > 0) {
                                     try {
@@ -1305,6 +1310,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                                         }
 
                                         bufferedGeometry = bufferResult;
+                                        queryGeometry = bufferedGeometry;
 
                                         // Visualize the original feature boundary
                                         this.sketchLayer!.add(new Graphic({
@@ -1330,13 +1336,18 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                                         return;
                                     }
                                 } else {
-                                    // No buffer - just visualize the original feature
+                                    // No buffer - use click point for query to select only features at that point
+                                    queryGeometry = clickPoint;
+                                    bufferedGeometry = clickPoint;
+
+                                    // Visualize the click point
                                     this.sketchLayer!.add(new Graphic({
-                                        geometry: originalGeometry,
+                                        geometry: clickPoint,
                                         symbol: {
-                                            type: 'simple-fill',
-                                            color: [255, 255, 0, 0.2],  // Yellow for original feature
-                                            outline: { color: [255, 255, 0, 1], width: 2 }
+                                            type: 'simple-marker',
+                                            color: [255, 255, 0, 0.8],
+                                            size: 10,
+                                            outline: { color: [255, 0, 0, 1], width: 2 }
                                         }
                                     }));
                                 }
@@ -1346,20 +1357,20 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                                     selectedFeatureIds: new Set(this.state.selectedFeatureIds).add(featureId)
                                 });
 
-                                // Use the buffered geometry to query the parcels layer (selectedLayer)
+                                // Use the query geometry (click point when buffer=0, buffered geometry when buffer>0)
                                 const query = this.state.selectedLayer.createQuery();
-                                query.geometry = bufferedGeometry;
+                                query.geometry = queryGeometry;
                                 query.spatialRelationship = 'intersects';
                                 query.outFields = ['*'];
                                 query.returnGeometry = true;
 
                                 const result = await this.state.selectedLayer.queryFeatures(query);
                                 if (result.features && result.features.length > 0) {
-                                    // Highlight the parcels that intersect with the buffered geometry
+                                    // Highlight the parcels that intersect with the query geometry
                                     await this.highlightSelectedFeatures(result.features);
                                 }
 
-                                // Add the buffered geometry to selected geometries for label generation
+                                // Add the geometry to selected geometries for label generation
                                 this.addSelectedGeometry(bufferedGeometry);
                             }
                             break
