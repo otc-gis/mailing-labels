@@ -342,44 +342,36 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         if (jmv?.view) {
             const view = jmv.view;
 
-            view.popupEnabled = true;
+            // Restore original popup settings instead of hardcoded values
+            if (this.state.originalPopupSettings) {
+                view.popupEnabled = this.state.originalPopupSettings.popupEnabled;
 
-        // Restore original popup settings instead of hardcoded values
-        if (this.state.originalPopupSettings) {
-            view.popupEnabled = this.state.originalPopupSettings.popupEnabled;
+                if (view.popup && "autoCloseEnabled" in view.popup) {
+                    view.popup.autoCloseEnabled = this.state.originalPopupSettings.autoCloseEnabled;
+                }
 
-            if (view.popup && "autoCloseEnabled" in view.popup) {
-                view.popup.autoCloseEnabled = this.state.originalPopupSettings.autoCloseEnabled;
+                view.highlightOptions = this.state.originalPopupSettings.highlightOptions;
+            } else {
+                // Fallback to defaults if original settings weren't captured
+                view.popupEnabled = true;
+                if (view.popup && "autoCloseEnabled" in view.popup) {
+                    view.popup.autoCloseEnabled = true;
+                }
+                view.highlightOptions = {
+                    color: [0, 255, 255, 1],
+                    fillOpacity: 0.0,
+                    haloOpacity: 0.8
+                };
             }
 
-            view.highlightOptions = this.state.originalPopupSettings.highlightOptions;
-        } else {
-            // Fallback to defaults if original settings weren't captured
-            view.popupEnabled = true;
-            if (view.popup && "autoCloseEnabled" in view.popup) {
-                view.popup.autoCloseEnabled = true;
-            }
-            view.highlightOptions = {
-                color: [0, 255, 255, 1],
-                fillOpacity: 0.0,
-                haloOpacity: 0.8
-            };
-        }
-
-        this.clearAllHighlights();  // Keep this line
-
-            view.highlightOptions = {
-                color: [0, 255, 255, 1],
-                fillOpacity: 0.0,
-                haloOpacity: 0.8
-            };
+            this.clearAllHighlights();
 
             view.map.layers.forEach(layer => {
                 view.whenLayerView(layer).then((layerView: __esri.LayerView) => {
                     if (layer.type === "feature") {
                         const featureLayerView = layerView as any;
                         if ("highlightOptions" in featureLayerView) {
-                            featureLayerView.highlightOptions = {
+                            featureLayerView.highlightOptions = this.state.originalPopupSettings?.highlightOptions || {
                                 color: [0, 255, 255, 1],
                                 fillOpacity: 0.0,
                                 haloOpacity: 0.8
@@ -469,6 +461,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         this.setState({
             selectedGeometries: [],
             selectedFeatureCount: 0,
+            selectedFeatureIds: new Set<string>(),
+            selectedFeatures: [],
             isDrawing: false,
             currentTool: '',
             drawingPoints: [],
