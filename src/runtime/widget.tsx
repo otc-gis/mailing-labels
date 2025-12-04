@@ -205,6 +205,7 @@ interface State {
         autoCloseEnabled: boolean
         highlightOptions: any
     }
+    exportAllFields: boolean  // Option to export all fields or just mailing fields
 }
 
 export default class MailingLabelWidget extends React.PureComponent<AllWidgetProps<Config>, State> {
@@ -258,7 +259,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             labelFormat: 'avery5160',
             fontSize: 10,
             widgetOpen: false,
-            labelType: initialAddressType
+            labelType: initialAddressType,
+            exportAllFields: false
         }
     }
 
@@ -1893,28 +1895,49 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     generateCSV = (features: any[], selectedFields: any) => {
-        if (!selectedFields) {
+        if (!selectedFields && !this.state.exportAllFields) {
             this.showMessage('error', 'No mailing fields configured');
             return;
         }
 
-        const headers = ['Name', 'Address1', 'Address2', 'City', 'State', 'Zip'];
-        const csvContent = [headers.join(',')];
+        let headers: string[];
+        let csvContent: string[];
 
-        features.forEach(feature => {
-            const attrs = feature.attributes;
-            const row = [
-                this.getNameValue(attrs, selectedFields),
-                this.getFieldValue(attrs, selectedFields.address1),
-                this.getFieldValue(attrs, selectedFields.address2),
-                this.getFieldValue(attrs, selectedFields.city),
-                this.getFieldValue(attrs, selectedFields.state),
-                this.getFieldValue(attrs, selectedFields.zip)
-            ];
+        if (this.state.exportAllFields && features.length > 0) {
+            // Export all fields - use all attribute keys from the first feature
+            const allFieldNames = Object.keys(features[0].attributes);
+            headers = allFieldNames;
+            csvContent = [headers.join(',')];
 
-            const csvRow = row.map(value => `"${(value || '').toString().replace(/"/g, '""')}"`);
-            csvContent.push(csvRow.join(','));
-        });
+            features.forEach(feature => {
+                const attrs = feature.attributes;
+                const row = allFieldNames.map(fieldName => {
+                    const value = attrs[fieldName];
+                    return value !== null && value !== undefined ? value : '';
+                });
+                const csvRow = row.map(value => `"${(value || '').toString().replace(/"/g, '""')}"`);
+                csvContent.push(csvRow.join(','));
+            });
+        } else {
+            // Export only configured mailing fields
+            headers = ['Name', 'Address1', 'Address2', 'City', 'State', 'Zip'];
+            csvContent = [headers.join(',')];
+
+            features.forEach(feature => {
+                const attrs = feature.attributes;
+                const row = [
+                    this.getNameValue(attrs, selectedFields),
+                    this.getFieldValue(attrs, selectedFields.address1),
+                    this.getFieldValue(attrs, selectedFields.address2),
+                    this.getFieldValue(attrs, selectedFields.city),
+                    this.getFieldValue(attrs, selectedFields.state),
+                    this.getFieldValue(attrs, selectedFields.zip)
+                ];
+
+                const csvRow = row.map(value => `"${(value || '').toString().replace(/"/g, '""')}"`);
+                csvContent.push(csvRow.join(','));
+            });
+        }
 
         const csvString = csvContent.join('\n');
         const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
@@ -1931,7 +1954,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         document.body.removeChild(link);
         URL.revokeObjectURL(url);
 
-        this.showMessage('success', `Generated ${filename} with ${features.length} mailing labels successfully!`);
+        const fieldType = this.state.exportAllFields ? 'all fields' : 'mailing label fields';
+        this.showMessage('success', `Generated ${filename} with ${features.length} records (${fieldType})!`);
     };
 
     activateDrawTool = (tool: 'point' | 'polyline' | 'polygon' | 'rectangle' | 'circle') => {
@@ -2112,6 +2136,20 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
             this.state.selectedGeometries.length > 0 && jsx('div', { style: { padding: '8px', background: '#d4edda', border: '1px solid #c3e6cb', borderRadius: '4px', color: '#155724', marginBottom: '12px' } },
                 `${this.state.selectedGeometries.length} selection area(s), ${this.state.selectedFeatureCount} features`
+            ),
+
+            // CSV Export Options
+            jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
+                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'CSV Export Options'),
+                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' } },
+                    jsx('input', {
+                        type: 'checkbox',
+                        checked: this.state.exportAllFields,
+                        onChange: (e) => this.setState({ exportAllFields: e.target.checked })
+                    }),
+                    jsx('span', { style: { fontSize: '14px', color: '#495057' } },
+                        'Export all fields (instead of only mailing label fields)')
+                )
             ),
 
             // Action Buttons
