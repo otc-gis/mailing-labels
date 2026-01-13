@@ -886,7 +886,7 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                             <SettingSection title="Geometry Selection">
                                 <div style={{ marginBottom: '15px', padding: '10px', borderRadius: '5px', border: '1px solid #dee2e6' }}>
                                     <p style={{ margin: '0', fontSize: '12px', color: '#495057' }}>
-                                        🎯 Allow users to draw areas on the map to filter which features get included in mailing labels.
+                                        🎯 Allow users to click on features or draw areas on the map to select which data gets included in mailing labels.
                                     </p>
                                 </div>
                                 <SettingRow>
@@ -900,9 +900,9 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                 {enableGeometrySelection && (
                                     <>
                                         <SettingRow>
-                                            <Label>Selection Layer (for filtering):</Label>
+                                            <Label>Selecting Layer (click to get geometry):</Label>
                                             <Select
-                                                placeholder="Select layer for area selection..."
+                                                placeholder="Select layer to click on..."
                                                 value={selectionLayerId}
                                                 onChange={this.onSelectionLayerChange}
                                             >
@@ -913,6 +913,11 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                                     </Option>
                                                 ))}
                                             </Select>
+                                        </SettingRow>
+                                        <SettingRow>
+                                            <div style={{ fontSize: '11px', color: '#6c757d', marginTop: '-8px', marginBottom: '8px' }}>
+                                                💡 This is the layer users click on to get selection geometry (e.g., Lakes, Townships). The geometry from this layer will be used to query the data layer above.
+                                            </div>
                                         </SettingRow>
 
                                         <SettingRow>
@@ -986,6 +991,11 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                             <div style={{ marginBottom: '8px' }}>
                                                 <strong>🎨 Geometry Selection:</strong> Enabled ({selectionMethod})
                                             </div>
+                                            {selectionLayerId && (
+                                                <div style={{ marginBottom: '8px' }}>
+                                                    <strong>🖱️ Selecting Layer:</strong> {availableLayers.find(l => l.id === selectionLayerId)?.title || 'Layer not found'}
+                                                </div>
+                                            )}
                                             {(config.bufferDistance || 0) > 0 && (
                                                 <div style={{ marginBottom: '8px' }}>
                                                     <strong>📏 Default Buffer:</strong> {config.bufferDistance} {config.bufferUnit}
