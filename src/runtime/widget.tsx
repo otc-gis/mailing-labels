@@ -526,7 +526,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         });
     }
 
-    addFallbackHighlightGraphics = (features: any[], layer?: any) => {
+    addFallbackHighlightGraphics = (features: any[], layer?: any, actualCount?: number) => {
         const activeLayer = layer || this.getCurrentActiveLayer();
 
         if (!features || !features.length || !this.state.graphicsLayer || !activeLayer) {
@@ -548,10 +548,12 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             }
         });
 
-        this.showMessage('success', `${features.length} features highlighted with enhanced visualization`);
+        // Use actualCount if provided, otherwise fall back to features.length
+        const displayCount = actualCount ?? features.length;
+        this.showMessage('success', `${displayCount} features highlighted with enhanced visualization`);
     }
 
-    highlightSelectedFeatures = async (features: any[]) => {
+    highlightSelectedFeatures = async (features: any[], actualCount?: number) => {
         const activeLayer = this.getCurrentActiveLayer();
 
         if (!this.state.mapView?.view || !activeLayer || !features.length) {
@@ -586,14 +588,14 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     selectedFeatures: [...this.state.selectedFeatures, ...features]
                 });
 
-                this.addFallbackHighlightGraphics(features, activeLayer);
+                this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
             } else {
                 activeLayer.visible = originalVisibility;
-                this.addFallbackHighlightGraphics(features, activeLayer);
+                this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
             }
         } catch (error) {
             this.showMessage('warning', 'Features selected but highlighting failed. Using fallback visualization.');
-            this.addFallbackHighlightGraphics(features, activeLayer);
+            this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
         }
     }
 
@@ -829,22 +831,25 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     query.returnGeometry = true;
                     query.outFields = ['*'];
 
+                    // Get actual count first (not limited by maxRecordCount)
+                    const actualCount = await layer.queryFeatureCount(query);
+
                     const result = await layer.queryFeatures(query);
 
                     if (result.features && result.features.length > 0) {
-                        await this.highlightSelectedFeatures(result.features);
+                        await this.highlightSelectedFeatures(result.features, actualCount);
                     } else {
                         this.clearAllHighlights();
                     }
 
                     this.setState({
                         selectedGeometries: [bufferedGeometry],
-                        selectedFeatureCount: result.features?.length || 0,
+                        selectedFeatureCount: actualCount || 0,
                         isDrawing: false,
                         currentTool: ''
                     });
 
-                    this.showMessage('success', `${result.features?.length || 0} features selected and highlighted.`);
+                    this.showMessage('success', `${actualCount || 0} features selected and highlighted.`);
                 } catch (err) {
                     this.showMessage('error', 'Failed to select features.');
                 }
@@ -1506,10 +1511,13 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                         query.outFields = ['*'];
                         query.returnGeometry = true;
 
+                        // Get actual count first (not limited by maxRecordCount)
+                        const actualCount = await dataLayer.queryFeatureCount(query);
+
                         const result = await dataLayer.queryFeatures(query);
                         if (result.features && result.features.length > 0) {
                             // Highlight the data features that intersect with the selection geometry
-                            await this.highlightSelectedFeatures(result.features);
+                            await this.highlightSelectedFeatures(result.features, actualCount);
                         }
 
                         // Add the selection geometry for label generation
@@ -1878,16 +1886,27 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             throw new Error('No layer available for query');
         }
 
-        const maxFeatures = 2000;
-        const pageSize = 500;
+        const maxFeatures = 40000;
+        const pageSize = 2000;
+        // Calculate max queries needed based on maxFeatures and pageSize
+        const maxQueries = Math.ceil(maxFeatures / pageSize) + 5; // Add buffer for safety
         let allFeatures = [];
         let start = 0;
         let hasMoreFeatures = true;
         let queryCount = 0;
 
-        this.showMessage('info', `Starting paginated query. Target: ${maxFeatures} records`);
+        // Get the actual total count first
+        const countQuery = targetLayer.createQuery();
+        countQuery.returnGeometry = false;
+        if (geometry) {
+            countQuery.geometry = geometry;
+            countQuery.spatialRelationship = 'intersects';
+        }
+        const actualTotal = await targetLayer.queryFeatureCount(countQuery);
 
-        while (hasMoreFeatures && allFeatures.length < maxFeatures && queryCount < 10) {
+        this.showMessage('info', `Starting query for ${actualTotal} records...`);
+
+        while (hasMoreFeatures && allFeatures.length < maxFeatures && queryCount < maxQueries) {
             queryCount++;
             try {
                 const query = targetLayer.createQuery();
@@ -1901,31 +1920,28 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     query.spatialRelationship = 'intersects';
                 }
 
-                this.showMessage('info', `Query ${queryCount}: Requesting ${query.num} records starting at ${start}`);
-
                 const result = await targetLayer.queryFeatures(query);
-
-                this.showMessage('info', `Query ${queryCount}: Received ${result.features?.length || 0} records. ExceededTransferLimit: ${result.exceededTransferLimit}`);
 
                 if (result.features && result.features.length > 0) {
                     allFeatures.push(...result.features);
                     start += result.features.length;
 
+                    // Show progress AFTER adding features (cumulative total)
+                    this.showMessage('info', `Querying... ${allFeatures.length}/${actualTotal} records (+${result.features.length})`);
+
                     if (result.features.length < pageSize || !result.exceededTransferLimit) {
                         hasMoreFeatures = false;
-                        this.showMessage('info', `Query complete. No more features available.`);
                     }
                 } else {
                     hasMoreFeatures = false;
-                    this.showMessage('info', `Query returned no features. Stopping pagination.`);
                 }
 
                 if (start > maxFeatures * 2) {
-                    this.showMessage('warning', `Safety limit reached. Stopping pagination.`);
+                    this.showMessage('warning', `Safety limit reached at ${allFeatures.length} records.`);
                     break;
                 }
             } catch (error: any) {
-                this.showMessage('error', `Query ${queryCount} failed: ${error.message}`);
+                this.showMessage('error', `Query failed at batch ${queryCount}: ${error.message}`);
 
                 if (start === 0) {
                     try {
@@ -1954,7 +1970,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         }
 
         const finalCount = allFeatures.slice(0, maxFeatures).length;
-        this.showMessage('success', `Pagination complete. Total features collected: ${finalCount}`);
+        this.showMessage('success', `Query complete. ${finalCount} records ready for export.`);
         return allFeatures.slice(0, maxFeatures);
     }
 
