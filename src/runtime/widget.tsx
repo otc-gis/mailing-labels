@@ -207,6 +207,8 @@ interface State {
         highlightOptions: any
     }
     exportAllFields: boolean  // Option to export all fields or just mailing fields
+    filterBlankRecords: boolean  // Option to filter out records with all empty address fields
+    filterDuplicateNames: boolean  // Option to filter out duplicate names
 }
 
 export default class MailingLabelWidget extends React.PureComponent<AllWidgetProps<Config>, State> {
@@ -263,7 +265,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             fontSize: 10,
             widgetOpen: false,
             labelType: initialAddressType,
-            exportAllFields: false
+            exportAllFields: false,
+            filterBlankRecords: true,
+            filterDuplicateNames: true
         }
     }
 
@@ -1981,16 +1985,61 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         }
 
         try {
-            this.showMessage('info', `📄 PDF Generation: Processing ${features.length} features`);
-            this.showMessage('info', 'Preparing labels for printing...');
+            const originalCount = features.length;
+            let validFeatures = [...features];
+            let blankCount = 0;
+            let duplicateCount = 0;
+
+            // Filter out blank records (where all key address fields are empty) - if enabled
+            if (this.state.filterBlankRecords) {
+                const beforeBlankFilter = validFeatures.length;
+                validFeatures = validFeatures.filter(feature => {
+                    const attrs = feature.attributes;
+                    const name = this.getNameValue(attrs, selectedFields);
+                    const addr1 = this.getFieldValue(attrs, selectedFields.address1);
+                    const city = this.getFieldValue(attrs, selectedFields.city);
+                    const state = this.getFieldValue(attrs, selectedFields.state);
+                    const zip = this.getFieldValue(attrs, selectedFields.zip);
+                    // Keep record if at least one key field has a value
+                    return name || addr1 || city || state || zip;
+                });
+                blankCount = beforeBlankFilter - validFeatures.length;
+            }
+
+            // Deduplicate by name field - if enabled
+            if (this.state.filterDuplicateNames) {
+                const beforeDuplicateFilter = validFeatures.length;
+                const seenNames = new Set<string>();
+                validFeatures = validFeatures.filter(feature => {
+                    const name = this.getNameValue(feature.attributes, selectedFields);
+                    if (!name) {
+                        return true; // Keep records without names (they passed blank filter, so have other data)
+                    }
+                    if (seenNames.has(name)) {
+                        return false; // Skip duplicate names
+                    }
+                    seenNames.add(name);
+                    return true;
+                });
+                duplicateCount = beforeDuplicateFilter - validFeatures.length;
+            }
+
+            this.showMessage('info', `Preparing ${validFeatures.length} labels for printing...`);
 
             const pdfGenerator = new SimplePDFGenerator();
 
             // For simplified config, both owner and physical addresses use the same structure
             // No complex owner data processing needed
-            pdfGenerator.generateLabelsPDF(features, selectedFields, this.state.labelFormat, this.state.fontSize);
+            pdfGenerator.generateLabelsPDF(validFeatures, selectedFields, this.state.labelFormat, this.state.fontSize);
 
-            this.showMessage('success', `Generated mailing_labels.pdf with ${features.length} mailing labels successfully!`);
+            let filterInfo = '';
+            if (blankCount > 0 || duplicateCount > 0) {
+                const parts = [];
+                if (blankCount > 0) parts.push(`${blankCount} blank`);
+                if (duplicateCount > 0) parts.push(`${duplicateCount} duplicate`);
+                filterInfo = ` (filtered ${parts.join(', ')})`;
+            }
+            this.showMessage('success', `Generated mailing_labels.pdf with ${validFeatures.length} labels${filterInfo}!`);
 
         } catch (error: any) {
             this.showMessage('error', `PDF generation failed: ${error.message}`);
@@ -2035,16 +2084,55 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             return;
         }
 
+        const originalCount = features.length;
+        let validFeatures = [...features];
+        let blankCount = 0;
+        let duplicateCount = 0;
+
+        // Filter out blank records (where all key address fields are empty) - if enabled
+        if (this.state.filterBlankRecords) {
+            const beforeBlankFilter = validFeatures.length;
+            validFeatures = validFeatures.filter(feature => {
+                const attrs = feature.attributes;
+                const name = this.getNameValue(attrs, selectedFields);
+                const addr1 = this.getFieldValue(attrs, selectedFields.address1);
+                const city = this.getFieldValue(attrs, selectedFields.city);
+                const state = this.getFieldValue(attrs, selectedFields.state);
+                const zip = this.getFieldValue(attrs, selectedFields.zip);
+                // Keep record if at least one key field has a value
+                return name || addr1 || city || state || zip;
+            });
+            blankCount = beforeBlankFilter - validFeatures.length;
+        }
+
+        // Deduplicate by name field - if enabled
+        if (this.state.filterDuplicateNames) {
+            const beforeDuplicateFilter = validFeatures.length;
+            const seenNames = new Set<string>();
+            validFeatures = validFeatures.filter(feature => {
+                const name = this.getNameValue(feature.attributes, selectedFields);
+                if (!name) {
+                    return true; // Keep records without names (they passed blank filter, so have other data)
+                }
+                if (seenNames.has(name)) {
+                    return false; // Skip duplicate names
+                }
+                seenNames.add(name);
+                return true;
+            });
+            duplicateCount = beforeDuplicateFilter - validFeatures.length;
+        }
+
         let headers: string[];
         let csvContent: string[];
 
-        if (this.state.exportAllFields && features.length > 0) {
+        if (this.state.exportAllFields && validFeatures.length > 0) {
             // Export all fields - use all attribute keys from the first feature
-            const allFieldNames = Object.keys(features[0].attributes);
+            const allFieldNames = Object.keys(validFeatures[0].attributes);
             headers = allFieldNames;
             csvContent = [headers.join(',')];
 
-            features.forEach(feature => {
+            validFeatures.forEach(feature => {
                 const attrs = feature.attributes;
                 const row = allFieldNames.map(fieldName => {
                     const value = attrs[fieldName];
@@ -2058,7 +2146,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             headers = ['Name', 'Address1', 'Address2', 'City', 'State', 'Zip'];
             csvContent = [headers.join(',')];
 
-            features.forEach(feature => {
+            validFeatures.forEach(feature => {
                 const attrs = feature.attributes;
                 const row = [
                     this.getNameValue(attrs, selectedFields),
@@ -2090,7 +2178,14 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         URL.revokeObjectURL(url);
 
         const fieldType = this.state.exportAllFields ? 'all fields' : 'mailing label fields';
-        this.showMessage('success', `Generated ${filename} with ${features.length} records (${fieldType})!`);
+        let filterInfo = '';
+        if (blankCount > 0 || duplicateCount > 0) {
+            const parts = [];
+            if (blankCount > 0) parts.push(`${blankCount} blank`);
+            if (duplicateCount > 0) parts.push(`${duplicateCount} duplicate`);
+            filterInfo = ` (filtered ${parts.join(', ')})`;
+        }
+        this.showMessage('success', `Generated ${filename} with ${validFeatures.length} records${filterInfo}!`);
     };
 
     activateDrawTool = (tool: 'point' | 'polyline' | 'polygon' | 'rectangle' | 'circle') => {
@@ -2282,9 +2377,27 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 `${this.state.selectedGeometries.length} selection area(s), ${this.state.selectedFeatureCount} features`
             ),
 
-            // CSV Export Options
+            // Export Options
             jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
-                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'CSV Export Options'),
+                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'Export Options'),
+                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginBottom: '6px' } },
+                    jsx('input', {
+                        type: 'checkbox',
+                        checked: this.state.filterBlankRecords,
+                        onChange: (e) => this.setState({ filterBlankRecords: e.target.checked })
+                    }),
+                    jsx('span', { style: { fontSize: '14px', color: '#495057' } },
+                        'Remove empty records')
+                ),
+                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginBottom: '6px' } },
+                    jsx('input', {
+                        type: 'checkbox',
+                        checked: this.state.filterDuplicateNames,
+                        onChange: (e) => this.setState({ filterDuplicateNames: e.target.checked })
+                    }),
+                    jsx('span', { style: { fontSize: '14px', color: '#495057' } },
+                        'Remove duplicate names')
+                ),
                 jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' } },
                     jsx('input', {
                         type: 'checkbox',
@@ -2292,7 +2405,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                         onChange: (e) => this.setState({ exportAllFields: e.target.checked })
                     }),
                     jsx('span', { style: { fontSize: '14px', color: '#495057' } },
-                        'Export all fields (instead of only mailing label fields)')
+                        'Export all fields (CSV only)')
                 )
             ),
 
