@@ -2278,7 +2278,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         ];
 
         return jsx('div', { style: { height: '100%', padding: '12px', background: '#fff', overflowY: 'auto', fontFamily: 'Avenir Next, Arial, sans-serif' } },
-            jsx('h2', { style: { margin: '0 0 12px', fontSize: '18px', color: '#323232', fontWeight: '600' } }, 'Mailing Labels'),
+            // jsx('h2', { style: { margin: '0 0 12px', fontSize: '18px', color: '#323232', fontWeight: '600' } }, 'Mailing Labels'),
 
             mapWidgetId && jsx(JimuMapViewComponent, { useMapWidgetId: mapWidgetId, onActiveViewChange: this.onActiveViewChange }),
 
