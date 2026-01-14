@@ -2006,19 +2006,25 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 blankCount = beforeBlankFilter - validFeatures.length;
             }
 
-            // Deduplicate by name field - if enabled
+            // Deduplicate by all address fields - if enabled
             if (this.state.filterDuplicateNames) {
                 const beforeDuplicateFilter = validFeatures.length;
-                const seenNames = new Set<string>();
+                const seenAddresses = new Set<string>();
                 validFeatures = validFeatures.filter(feature => {
-                    const name = this.getNameValue(feature.attributes, selectedFields);
-                    if (!name) {
-                        return true; // Keep records without names (they passed blank filter, so have other data)
+                    const attrs = feature.attributes;
+                    // Create a composite key from all address fields
+                    const addressKey = [
+                        this.getNameValue(attrs, selectedFields),
+                        this.getFieldValue(attrs, selectedFields.address1),
+                        this.getFieldValue(attrs, selectedFields.city),
+                        this.getFieldValue(attrs, selectedFields.state),
+                        this.getFieldValue(attrs, selectedFields.zip)
+                    ].join('|').toLowerCase().trim();
+
+                    if (seenAddresses.has(addressKey)) {
+                        return false; // Skip duplicate address
                     }
-                    if (seenNames.has(name)) {
-                        return false; // Skip duplicate names
-                    }
-                    seenNames.add(name);
+                    seenAddresses.add(addressKey);
                     return true;
                 });
                 duplicateCount = beforeDuplicateFilter - validFeatures.length;
@@ -2105,19 +2111,25 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             blankCount = beforeBlankFilter - validFeatures.length;
         }
 
-        // Deduplicate by name field - if enabled
+        // Deduplicate by all address fields - if enabled
         if (this.state.filterDuplicateNames) {
             const beforeDuplicateFilter = validFeatures.length;
-            const seenNames = new Set<string>();
+            const seenAddresses = new Set<string>();
             validFeatures = validFeatures.filter(feature => {
-                const name = this.getNameValue(feature.attributes, selectedFields);
-                if (!name) {
-                    return true; // Keep records without names (they passed blank filter, so have other data)
+                const attrs = feature.attributes;
+                // Create a composite key from all address fields
+                const addressKey = [
+                    this.getNameValue(attrs, selectedFields),
+                    this.getFieldValue(attrs, selectedFields.address1),
+                    this.getFieldValue(attrs, selectedFields.city),
+                    this.getFieldValue(attrs, selectedFields.state),
+                    this.getFieldValue(attrs, selectedFields.zip)
+                ].join('|').toLowerCase().trim();
+
+                if (seenAddresses.has(addressKey)) {
+                    return false; // Skip duplicate address
                 }
-                if (seenNames.has(name)) {
-                    return false; // Skip duplicate names
-                }
-                seenNames.add(name);
+                seenAddresses.add(addressKey);
                 return true;
             });
             duplicateCount = beforeDuplicateFilter - validFeatures.length;
@@ -2396,7 +2408,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                         onChange: (e) => this.setState({ filterDuplicateNames: e.target.checked })
                     }),
                     jsx('span', { style: { fontSize: '14px', color: '#495057' } },
-                        'Remove duplicate names')
+                        'Remove duplicate addresses')
                 ),
                 jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' } },
                     jsx('input', {
