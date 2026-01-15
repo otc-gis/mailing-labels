@@ -2248,6 +2248,20 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         });
     }
 
+    getSortFieldAlias = (): string => {
+        const sortField = this.props.config?.sortField;
+        if (!sortField) return '';
+
+        const currentLayer = this.getCurrentActiveLayer();
+        if (currentLayer?.fields) {
+            const field = currentLayer.fields.find((f: any) => f.name === sortField);
+            if (field) {
+                return field.alias || field.name;
+            }
+        }
+        return sortField;
+    }
+
     render() {
         const { useMapWidgetIds, selectedFields, ownerFields, enableGeometrySelection, enabledAddressTypes } = this.props.config || {};
         const mapWidgetId = useMapWidgetIds?.[0] || null;
@@ -2449,7 +2463,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     }),
                     jsx('span', { style: { fontSize: '14px', color: '#495057' } },
                         this.props.config?.sortField
-                            ? `Sort A-Z by ${this.props.config.sortField}`
+                            ? (this.props.config?.sortCheckboxLabel || `Sort A-Z by ${this.getSortFieldAlias()}`)
                             : 'Sort A-Z (configure sort field in settings)')
                 )
             ),

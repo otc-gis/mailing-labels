@@ -7,6 +7,7 @@ import { MapViewManager } from 'jimu-arcgis'
 interface Config {
     widgetTitle?: string // Custom title for the widget header
     sortField?: string // Field to use for sorting results
+    sortCheckboxLabel?: string // Custom label for the sort checkbox
     useMapWidgetIds?: string[] | any // Allow both regular array and ImmutableArray
     selectedLayerId?: string
     ownerLayerId?: string // Separate layer for owner addresses
@@ -745,6 +746,20 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                             </div>
                         </SettingRow>
                     )}
+                    <SettingRow>
+                        <Label>Custom Checkbox Label (optional):</Label>
+                        <TextInput
+                            placeholder="e.g., Sort alphabetically by owner"
+                            value={config.sortCheckboxLabel || ''}
+                            onChange={(evt) => this.updateConfig({ sortCheckboxLabel: evt.target.value })}
+                            style={{ width: '100%' }}
+                        />
+                    </SettingRow>
+                    <SettingRow>
+                        <div style={{ fontSize: '11px', color: '#6c757d' }}>
+                            Leave blank to use default: "Sort A-Z by [field name]"
+                        </div>
+                    </SettingRow>
                 </SettingSection>
 
                 <SettingSection title="Map Configuration">

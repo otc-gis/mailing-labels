@@ -11,6 +11,9 @@ export interface Config {
     /** Field to use for sorting results */
     sortField?: string
 
+    /** Custom label for the sort checkbox (overrides default "Sort A-Z by [field]") */
+    sortCheckboxLabel?: string
+
     /** Array of map widget IDs that this widget can connect to */
     useMapWidgetIds?: string[]
 
@@ -197,6 +200,7 @@ export const LABEL_FORMATS: Record<LabelFormat, LabelFormatSpec> = {
 export const DEFAULT_CONFIG: Config = {
     widgetTitle: 'Mailing Labels',
     sortField: '',
+    sortCheckboxLabel: '',
     useMapWidgetIds: [],
     selectedLayerId: '',
     ownerLayerId: '',
