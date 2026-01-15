@@ -6,6 +6,7 @@ import { MapViewManager } from 'jimu-arcgis'
 
 interface Config {
     widgetTitle?: string // Custom title for the widget header
+    sortField?: string // Field to use for sorting results
     useMapWidgetIds?: string[] | any // Allow both regular array and ImmutableArray
     selectedLayerId?: string
     ownerLayerId?: string // Separate layer for owner addresses
@@ -713,6 +714,37 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                             style={{ width: '100%' }}
                         />
                     </SettingRow>
+                </SettingSection>
+
+                <SettingSection title="Sort Configuration">
+                    <div style={{ marginBottom: '15px', padding: '10px', borderRadius: '5px', border: '1px solid #dee2e6' }}>
+                        <p style={{ margin: '0', fontSize: '12px', color: '#495057' }}>
+                            Select a field to use for sorting exported data alphabetically (A-Z). Users can enable/disable sorting in the widget.
+                        </p>
+                    </div>
+                    <SettingRow>
+                        <Label>Sort Field:</Label>
+                        <Select
+                            placeholder="Select field for sorting..."
+                            value={config.sortField || ''}
+                            onChange={(evt) => this.updateConfig({ sortField: evt.target.value })}
+                        >
+                            <Option value="">-- No Sort Field --</Option>
+                            {/* Use physical layer fields if available, otherwise owner layer fields */}
+                            {(availableFields.length > 0 ? availableFields : ownerAvailableFields).map((field: any) => (
+                                <Option key={field.name} value={field.name}>
+                                    {field.alias || field.name}
+                                </Option>
+                            ))}
+                        </Select>
+                    </SettingRow>
+                    {availableFields.length === 0 && ownerAvailableFields.length === 0 && (
+                        <SettingRow>
+                            <div style={{ fontSize: '11px', color: '#6c757d', fontStyle: 'italic' }}>
+                                Configure a data layer first to see available sort fields.
+                            </div>
+                        </SettingRow>
+                    )}
                 </SettingSection>
 
                 <SettingSection title="Map Configuration">

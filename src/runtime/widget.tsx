@@ -209,6 +209,7 @@ interface State {
     exportAllFields: boolean  // Option to export all fields or just mailing fields
     filterBlankRecords: boolean  // Option to filter out records with all empty address fields
     filterDuplicateNames: boolean  // Option to filter out duplicate names
+    sortAlphabetically: boolean  // Option to sort data alphabetically by configured sort field
 }
 
 export default class MailingLabelWidget extends React.PureComponent<AllWidgetProps<Config>, State> {
@@ -267,7 +268,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             labelType: initialAddressType,
             exportAllFields: false,
             filterBlankRecords: true,
-            filterDuplicateNames: true
+            filterDuplicateNames: true,
+            sortAlphabetically: false
         }
     }
 
@@ -2030,6 +2032,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 duplicateCount = beforeDuplicateFilter - validFeatures.length;
             }
 
+            // Apply sorting if enabled
+            validFeatures = this.sortFeatures(validFeatures);
+
             this.showMessage('info', `Preparing ${validFeatures.length} labels for printing...`);
 
             const pdfGenerator = new SimplePDFGenerator();
@@ -2135,6 +2140,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             duplicateCount = beforeDuplicateFilter - validFeatures.length;
         }
 
+        // Apply sorting if enabled
+        validFeatures = this.sortFeatures(validFeatures);
+
         let headers: string[];
         let csvContent: string[];
 
@@ -2225,6 +2233,19 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             return fieldMappings.nameCustomText;
         }
         return this.getFieldValue(attributes, fieldMappings.name);
+    }
+
+    sortFeatures = (features: any[]): any[] => {
+        const sortField = this.props.config?.sortField;
+        if (!this.state.sortAlphabetically || !sortField) {
+            return features;
+        }
+
+        return [...features].sort((a, b) => {
+            const valueA = (a.attributes[sortField] || '').toString().toLowerCase();
+            const valueB = (b.attributes[sortField] || '').toString().toLowerCase();
+            return valueA.localeCompare(valueB);
+        });
     }
 
     render() {
@@ -2410,7 +2431,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     jsx('span', { style: { fontSize: '14px', color: '#495057' } },
                         'Remove duplicate addresses')
                 ),
-                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' } },
+                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginBottom: '6px' } },
                     jsx('input', {
                         type: 'checkbox',
                         checked: this.state.exportAllFields,
@@ -2418,6 +2439,18 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     }),
                     jsx('span', { style: { fontSize: '14px', color: '#495057' } },
                         'Export all fields (CSV only)')
+                ),
+                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: this.props.config?.sortField ? 'pointer' : 'not-allowed', opacity: this.props.config?.sortField ? 1 : 0.5 } },
+                    jsx('input', {
+                        type: 'checkbox',
+                        checked: this.state.sortAlphabetically,
+                        disabled: !this.props.config?.sortField,
+                        onChange: (e) => this.setState({ sortAlphabetically: e.target.checked })
+                    }),
+                    jsx('span', { style: { fontSize: '14px', color: '#495057' } },
+                        this.props.config?.sortField
+                            ? `Sort A-Z by ${this.props.config.sortField}`
+                            : 'Sort A-Z (configure sort field in settings)')
                 )
             ),
 
