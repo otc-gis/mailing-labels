@@ -5,6 +5,7 @@ import { React, Immutable, DataSourceManager, getAppStore } from 'jimu-core'
 import { MapViewManager } from 'jimu-arcgis'
 
 interface Config {
+    widgetTitle?: string // Custom title for the widget header
     useMapWidgetIds?: string[] | any // Allow both regular array and ImmutableArray
     selectedLayerId?: string
     ownerLayerId?: string // Separate layer for owner addresses
@@ -702,6 +703,18 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
 
         return (
             <div className="widget-setting-mailing-labels">
+                <SettingSection title="Widget Title">
+                    <SettingRow>
+                        <Label>Widget Header Text:</Label>
+                        <TextInput
+                            placeholder="Enter widget title"
+                            value={config.widgetTitle || 'Mailing Labels'}
+                            onChange={(evt) => this.updateConfig({ widgetTitle: evt.target.value })}
+                            style={{ width: '100%' }}
+                        />
+                    </SettingRow>
+                </SettingSection>
+
                 <SettingSection title="Map Configuration">
                     <SettingRow>
                         <Label>Select Map Widget:</Label>

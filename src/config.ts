@@ -5,6 +5,9 @@
  * Simplified configuration for the Mailing Labels widget
  */
 export interface Config {
+    /** Custom title for the widget header */
+    widgetTitle?: string
+
     /** Array of map widget IDs that this widget can connect to */
     useMapWidgetIds?: string[]
 
@@ -189,6 +192,7 @@ export const LABEL_FORMATS: Record<LabelFormat, LabelFormatSpec> = {
  * Default widget configuration
  */
 export const DEFAULT_CONFIG: Config = {
+    widgetTitle: 'Mailing Labels',
     useMapWidgetIds: [],
     selectedLayerId: '',
     ownerLayerId: '',
