@@ -177,7 +177,7 @@ interface State {
     mapView: JimuMapView | null
     selectedLayer: any
     ownerLayer: any  // Added separate owner layer
-    selectionLayer: any  // Layer used for filtering selections
+    selectionLayer: any  // Separate layer for geometry selection (clicking)
     isGenerating: boolean
     isDrawing: boolean
     selectedGeometries: any[]
@@ -207,12 +207,16 @@ interface State {
         highlightOptions: any
     }
     exportAllFields: boolean  // Option to export all fields or just mailing fields
+    filterBlankRecords: boolean  // Option to filter out records with all empty address fields
+    filterDuplicateNames: boolean  // Option to filter out duplicate names
+    sortAlphabetically: boolean  // Option to sort data alphabetically by configured sort field
 }
 
 export default class MailingLabelWidget extends React.PureComponent<AllWidgetProps<Config>, State> {
     private drawingHandlers: any[] = []
     private sketchLayer: __esri.GraphicsLayer | null = null;
     private sketchVM: __esri.SketchViewModel | null = null;
+    private clickHandlerRegistered: boolean = false;  // Track if click handler is registered
 
     constructor(props: AllWidgetProps<Config>) {
         super(props)
@@ -240,7 +244,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             mapView: null,
             selectedLayer: null,
             ownerLayer: null,  // Added owner layer state
-            selectionLayer: null,  // Layer for filtering selections
+            selectionLayer: null,  // Layer used for geometry selection (clicking)
             isGenerating: false,
             isDrawing: false,
             selectedGeometries: [],
@@ -262,7 +266,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             fontSize: 10,
             widgetOpen: false,
             labelType: initialAddressType,
-            exportAllFields: false
+            exportAllFields: false,
+            filterBlankRecords: true,
+            filterDuplicateNames: true,
+            sortAlphabetically: false
         }
     }
 
@@ -282,6 +289,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     componentDidUpdate(prevProps: AllWidgetProps<Config>) {
+        const widgetId = this.props.id;
+
         if (this.props.state === "CLOSED" && prevProps.state !== "CLOSED") {
             this.handleWidgetClose();
         }
@@ -293,8 +302,22 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         if ((prevProps.config?.selectedLayerId !== this.props.config?.selectedLayerId ||
             prevProps.config?.ownerLayerId !== this.props.config?.ownerLayerId ||
             prevProps.config?.selectionLayerId !== this.props.config?.selectionLayerId) && this.state.mapView) {
-            //console.log('Layer configuration changed, updating layers')
+            console.log(`[Widget ${widgetId}] Layer configuration changed, updating layers`)
             this.findSelectedLayer(this.state.mapView)
+        }
+
+        // FALLBACK: If we have a mapView but no selectionLayer, try to find layers again
+        // This handles the case where findSelectedLayer was called before layers were loaded
+        if (this.state.mapView && !this.state.selectionLayer && this.props.config?.selectionLayerId) {
+            console.log(`[Widget ${widgetId}] Selection layer missing, retrying findSelectedLayer...`)
+            this.findSelectedLayer(this.state.mapView)
+        }
+
+        // FALLBACK: If we have a mapView but click handler not registered, try to set up again
+        // This handles the case where setupGraphicsLayer failed or wasn't called
+        if (this.state.mapView && !this.clickHandlerRegistered && this.props.config?.enableGeometrySelection) {
+            console.log(`[Widget ${widgetId}] Click handler not registered, retrying setupGraphicsLayer...`)
+            this.setupGraphicsLayer(this.state.mapView)
         }
 
         // Check if address type configuration changed
@@ -509,8 +532,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         });
     }
 
-    addFallbackHighlightGraphics = (features: any[]) => {
-        if (!features || !features.length || !this.state.graphicsLayer) {
+    addFallbackHighlightGraphics = (features: any[], layer?: any, actualCount?: number) => {
+        const activeLayer = layer || this.getCurrentActiveLayer();
+
+        if (!features || !features.length || !this.state.graphicsLayer || !activeLayer) {
             return;
         }
 
@@ -521,7 +546,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     symbol: this.getFallbackHighlightSymbol(feature.geometry.type),
                     attributes: {
                         isHighlight: true,
-                        originalObjectId: feature.attributes[this.state.selectedLayer.objectIdField]
+                        originalObjectId: feature.attributes[activeLayer.objectIdField]
                     }
                 });
 
@@ -529,33 +554,37 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             }
         });
 
-        this.showMessage('success', `${features.length} features highlighted with enhanced visualization`);
+        // Use actualCount if provided, otherwise fall back to features.length
+        const displayCount = actualCount ?? features.length;
+        this.showMessage('success', `${displayCount} features highlighted with enhanced visualization`);
     }
 
-    highlightSelectedFeatures = async (features: any[]) => {
-        if (!this.state.mapView?.view || !this.state.selectedLayer || !features.length) {
+    highlightSelectedFeatures = async (features: any[], actualCount?: number) => {
+        const activeLayer = this.getCurrentActiveLayer();
+
+        if (!this.state.mapView?.view || !activeLayer || !features.length) {
             return;
         }
 
         try {
             // Don't clear existing highlights - accumulate them instead
 
-            const originalVisibility = this.state.selectedLayer.visible;
-            if (!this.state.selectedLayer.visible) {
-                this.state.selectedLayer.visible = true;
+            const originalVisibility = activeLayer.visible;
+            if (!activeLayer.visible) {
+                activeLayer.visible = true;
             }
 
-            const layerView = await this.state.mapView.view.whenLayerView(this.state.selectedLayer);
+            const layerView = await this.state.mapView.view.whenLayerView(activeLayer);
 
             if (!layerView) {
-                this.state.selectedLayer.visible = originalVisibility;
+                activeLayer.visible = originalVisibility;
                 return;
             }
 
             const highlightHandle = layerView.highlight(features);
 
             if (!originalVisibility) {
-                this.state.selectedLayer.visible = originalVisibility;
+                activeLayer.visible = originalVisibility;
             }
 
             if (highlightHandle) {
@@ -565,14 +594,14 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     selectedFeatures: [...this.state.selectedFeatures, ...features]
                 });
 
-                this.addFallbackHighlightGraphics(features);
+                this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
             } else {
-                this.state.selectedLayer.visible = originalVisibility;
-                this.addFallbackHighlightGraphics(features);
+                activeLayer.visible = originalVisibility;
+                this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
             }
         } catch (error) {
             this.showMessage('warning', 'Features selected but highlighting failed. Using fallback visualization.');
-            this.addFallbackHighlightGraphics(features);
+            this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
         }
     }
 
@@ -644,8 +673,12 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     onActiveViewChange = (jimuMapView: JimuMapView) => {
+        const widgetId = this.props.id;
+        console.log(`[Widget ${widgetId}] onActiveViewChange called, jimuMapView:`, jimuMapView ? 'exists' : 'null')
+
         if (jimuMapView) {
             const view = jimuMapView.view;
+            console.log(`[Widget ${widgetId}] Map view received, initializing...`)
 
             // Store original settings before modifying them
             this.setState({
@@ -654,7 +687,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     autoCloseEnabled: view.popup?.autoCloseEnabled,
                     highlightOptions: { ...view.highlightOptions }
                 }
-            });            
+            });
 
             view.popupEnabled = false;
 
@@ -835,22 +868,25 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     query.returnGeometry = true;
                     query.outFields = ['*'];
 
-                    const result = await dataLayer.queryFeatures(query);
+                    // Get actual count first (not limited by maxRecordCount)
+                    const actualCount = await layer.queryFeatureCount(query);
+
+                    const result = await layer.queryFeatures(query);
 
                     if (result.features && result.features.length > 0) {
-                        await this.highlightSelectedFeatures(result.features);
+                        await this.highlightSelectedFeatures(result.features, actualCount);
                     } else {
                         this.clearAllHighlights();
                     }
 
                     this.setState({
-                        selectedGeometries: [queryGeometry],
-                        selectedFeatureCount: result.features?.length || 0,
+                        selectedGeometries: [bufferedGeometry],
+                        selectedFeatureCount: actualCount || 0,
                         isDrawing: false,
                         currentTool: ''
                     });
 
-                    this.showMessage('success', `${result.features?.length || 0} features selected and highlighted.`);
+                    this.showMessage('success', `${actualCount || 0} features selected and highlighted.`);
                 } catch (err) {
                     this.showMessage('error', 'Failed to select features.');
                 }
@@ -869,28 +905,42 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
     findSelectedLayer = (jimuMapView: JimuMapView) => {
         const { selectedLayerId, ownerLayerId, selectionLayerId } = this.props.config || {}
+        const widgetId = this.props.id;
 
-        //console.log('Finding layers - Physical ID:', selectedLayerId, 'Owner ID:', ownerLayerId, 'Selection ID:', selectionLayerId)
+        console.log(`[Widget ${widgetId}] Finding layers - Physical ID: ${selectedLayerId}, Owner ID: ${ownerLayerId}, Selection ID: ${selectionLayerId}`)
 
-        // Find physical address layer
+        // Find physical address layer (data layer for physical addresses)
         if (selectedLayerId && jimuMapView.view) {
             const physicalLayer = jimuMapView.view.map.findLayerById(selectedLayerId)
             if (physicalLayer) {
-                //console.log('Found physical layer:', physicalLayer.title)
+                console.log(`[Widget ${widgetId}] Found physical layer:`, physicalLayer.title)
                 this.setState({ selectedLayer: physicalLayer })
             } else {
-                //console.log('Physical layer not found')
+                console.log(`[Widget ${widgetId}] Physical layer NOT found for ID: ${selectedLayerId}`)
             }
         }
 
-        // Find owner address layer
+        // Find owner address layer (data layer for owner addresses)
         if (ownerLayerId && jimuMapView.view) {
             const ownerLayer = jimuMapView.view.map.findLayerById(ownerLayerId)
             if (ownerLayer) {
-                //console.log('Found owner layer:', ownerLayer.title)
+                console.log(`[Widget ${widgetId}] Found owner layer:`, ownerLayer.title)
                 this.setState({ ownerLayer: ownerLayer })
             } else {
-                //console.log('Owner layer not found')
+                console.log(`[Widget ${widgetId}] Owner layer NOT found for ID: ${ownerLayerId}`)
+            }
+        }
+
+        // Find selection layer (the layer you click on to get geometry)
+        if (selectionLayerId && jimuMapView.view) {
+            const selectionLayer = jimuMapView.view.map.findLayerById(selectionLayerId)
+            if (selectionLayer) {
+                console.log(`[Widget ${widgetId}] Found selection layer:`, selectionLayer.title)
+                this.setState({ selectionLayer: selectionLayer })
+            } else {
+                console.log(`[Widget ${widgetId}] Selection layer NOT found for ID: ${selectionLayerId}`)
+                // List all available layers to help debug
+                console.log(`[Widget ${widgetId}] Available layers:`, jimuMapView.view.map.allLayers.map((l: any) => ({ id: l.id, title: l.title })).toArray())
             }
         }
 
@@ -909,43 +959,77 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         if (!ownerLayerId && selectedLayerId) {
             const sharedLayer = jimuMapView.view.map.findLayerById(selectedLayerId)
             if (sharedLayer) {
-                //console.log('Using shared layer for both address types:', sharedLayer.title)
+                console.log(`[Widget ${widgetId}] Using shared layer for both address types:`, sharedLayer.title)
                 this.setState({
                     selectedLayer: sharedLayer,
                     ownerLayer: sharedLayer
                 })
             }
         }
+
+        // If no specific selection layer is set, use the data layer as the selection layer
+        if (!selectionLayerId && selectedLayerId) {
+            const dataLayer = jimuMapView.view.map.findLayerById(selectedLayerId)
+            if (dataLayer) {
+                console.log(`[Widget ${widgetId}] Using data layer as selection layer:`, dataLayer.title)
+                this.setState({ selectionLayer: dataLayer })
+            }
+        }
     }
 
     setupGraphicsLayer = (jimuMapView: JimuMapView) => {
         const { enableGeometrySelection } = this.props.config || {}
+        const widgetId = this.props.id;
+
+        console.log(`[Widget ${widgetId}] setupGraphicsLayer called, enableGeometrySelection: ${enableGeometrySelection}, clickHandlerRegistered: ${this.clickHandlerRegistered}`)
 
         if (!enableGeometrySelection) {
+            console.log(`[Widget ${widgetId}] Geometry selection disabled, skipping setup`)
+            return
+        }
+
+        // Prevent duplicate handler registration
+        if (this.clickHandlerRegistered) {
+            console.log(`[Widget ${widgetId}] Click handler already registered, skipping`)
             return
         }
 
         try {
-            const graphicsLayer = new GraphicsLayer({
-                title: 'Mailing Label Selection Graphics',
-                listMode: 'hide'
-            })
-            jimuMapView.view.map.add(graphicsLayer)
+            // Only create graphics layer if we don't have one
+            if (!this.state.graphicsLayer) {
+                // Use unique layer title per widget to avoid conflicts
+                const graphicsLayer = new GraphicsLayer({
+                    title: `Mailing Label Selection Graphics - ${widgetId}`,
+                    listMode: 'hide'
+                })
+                jimuMapView.view.map.add(graphicsLayer)
+                this.setState({ graphicsLayer })
+                console.log(`[Widget ${widgetId}] Graphics layer created`)
+            }
 
-            this.setState({ graphicsLayer })
+            // Default to 'both' if selectionMethod is not configured
+            const selectionMethod = this.props.config?.selectionMethod || 'both'
+            console.log(`[Widget ${widgetId}] Setting up click handler, selectionMethod: ${selectionMethod}`)
 
-            const { selectionMethod } = this.props.config || {}
             if (selectionMethod === 'click' || selectionMethod === 'both') {
+                // Register the click handler
                 jimuMapView.view.on('click', (event: __esri.ViewClickEvent) => {
-                    if (this.state.widgetOpen) {
+                    // Check if widget is in a state where it should process clicks
+                    // Use props.state as a more reliable indicator than internal widgetOpen state
+                    const isWidgetActive = this.props.state !== 'CLOSED' && this.state.selectionLayer;
+                    console.log(`[Widget ${widgetId}] Click handler fired, widgetOpen: ${this.state.widgetOpen}, propsState: ${this.props.state}, isWidgetActive: ${isWidgetActive}`)
+
+                    if (isWidgetActive) {
                         event.stopPropagation();
                         this.onMapClick(event);
                     }
                 });
+                this.clickHandlerRegistered = true;
+                console.log(`[Widget ${widgetId}] Click handler registered successfully`)
             }
 
         } catch (error) {
-            // Handle silently
+            console.error(`[Widget ${widgetId}] Error in setupGraphicsLayer:`, error)
         }
     }
 
@@ -1328,11 +1412,23 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     onMapClick = async (event: any) => {
-        const { selectionMethod } = this.props.config || {}
-        const dataLayer = this.getCurrentActiveLayer();
-        const selectionLayer = this.state.selectionLayer;
+        // Default to 'both' if selectionMethod is not configured
+        const selectionMethod = this.props.config?.selectionMethod || 'both'
+        const widgetId = this.props.id;
 
-        if (!dataLayer || this.state.isDrawing || !this.state.widgetOpen) {
+        // Get the selection layer (the layer you click on to get geometry)
+        const selectionLayer = this.state.selectionLayer;
+        // Get the data layer (the layer to query for mailing labels)
+        const dataLayer = this.getCurrentActiveLayer();
+
+        console.log(`[Widget ${widgetId}] onMapClick called`)
+        console.log(`[Widget ${widgetId}] - selectionLayer: ${selectionLayer?.title || 'NULL'} (ID: ${selectionLayer?.id || 'N/A'})`)
+        console.log(`[Widget ${widgetId}] - dataLayer: ${dataLayer?.title || 'NULL'}`)
+        console.log(`[Widget ${widgetId}] - isDrawing: ${this.state.isDrawing}, propsState: ${this.props.state}`)
+
+        // Check for required layers and that we're not currently drawing
+        if (!selectionLayer || !dataLayer || this.state.isDrawing) {
+            console.log(`[Widget ${widgetId}] onMapClick returning early - missing layer or drawing in progress`)
             return
         }
 
@@ -1340,109 +1436,140 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             try {
                 const response = await this.state.mapView!.view.hitTest(event)
 
+                console.log(`[Widget ${widgetId}] hitTest returned ${response.results.length} results`)
+
                 if (response.results.length > 0) {
                     const graphicHits = response.results.filter(result => result.type === 'graphic')
+                    console.log(`[Widget ${widgetId}] Graphic hits: ${graphicHits.length}`)
+
+                    // Log all hit layers for debugging
+                    graphicHits.forEach((hit, i) => {
+                        const gh = hit as __esri.MapViewGraphicHit;
+                        console.log(`[Widget ${widgetId}] Hit ${i}: layer=${gh.graphic?.layer?.id || 'unknown'}, looking for=${selectionLayer.id}`)
+                    });
+
+                    // Find a hit that matches our configured SELECTION layer ONLY
+                    let matchingHit: __esri.MapViewGraphicHit | null = null;
 
                     for (const hit of graphicHits) {
                         const graphicHit = hit as __esri.MapViewGraphicHit
 
-                        if (graphicHit.graphic && graphicHit.graphic.layer) {
-                            const clickedLayer = graphicHit.graphic.layer as __esri.FeatureLayer;
-
-                            // If a selection layer is configured, only respond to clicks on that layer
-                            // Otherwise, respond to clicks on the data layer
-                            const targetLayer = selectionLayer || dataLayer;
-                            if (clickedLayer.id !== targetLayer.id) {
-                                continue; // Skip this hit, it's not on the target layer
-                            }
-
-                            const objectIdField = clickedLayer.objectIdField || 'OBJECTID';
-                            const objectId = graphicHit.graphic.attributes[objectIdField];
-
-                            if (objectId) {
-                                // Create a unique ID for this feature (layerId + objectId)
-                                const featureId = `${clickedLayer.id}_${objectId}`;
-
-                                // Check if this feature has already been selected
-                                if (this.state.selectedFeatureIds.has(featureId)) {
-                                    this.showMessage('warning', 'This feature has already been selected.');
-                                    return;
-                                }
-
-                                const originalGeometry = graphicHit.graphic.geometry;
-                                const { bufferDistance, bufferUnit } = this.state;
-                                const view = this.state.mapView!.view;
-
-                                // Apply buffering logic
-                                let bufferedGeometry;
-                                let queryGeometry;
-
-                                if (bufferDistance > 0) {
-                                    try {
-                                        const isGeographic = view.spatialReference?.isWGS84 || view.spatialReference?.isWebMercator;
-                                        let bufferResult = isGeographic
-                                            ? geometryEngine.geodesicBuffer(originalGeometry, bufferDistance, bufferUnit as any)
-                                            : geometryEngine.buffer(originalGeometry, bufferDistance, bufferUnit as any);
-
-                                        if (Array.isArray(bufferResult)) {
-                                            bufferResult = bufferResult[0];
-                                        }
-
-                                        bufferedGeometry = bufferResult;
-                                        queryGeometry = bufferedGeometry;
-
-                                        // Visualize the original feature boundary
-                                        this.sketchLayer!.add(new Graphic({
-                                            geometry: originalGeometry,
-                                            symbol: {
-                                                type: 'simple-fill',
-                                                color: [255, 255, 0, 0.2],  // Yellow for original feature
-                                                outline: { color: [255, 255, 0, 1], width: 2 }
-                                            }
-                                        }));
-
-                                        // Visualize the buffered area
-                                        this.sketchLayer!.add(new Graphic({
-                                            geometry: bufferedGeometry,
-                                            symbol: {
-                                                type: 'simple-fill',
-                                                color: [0, 0, 255, 0.1],  // Blue for buffer (same as sketch)
-                                                outline: { color: [0, 0, 255, 0.8], width: 2 }
-                                            }
-                                        }));
-                                    } catch (err) {
-                                        this.showMessage('error', 'Error creating buffer geometry.');
-                                        return;
-                                    }
-                                } else {
-                                    // No buffer - use the clicked feature's geometry directly
-                                    queryGeometry = originalGeometry;
-                                    bufferedGeometry = originalGeometry;
-                                }
-
-                                // Mark this feature as selected to prevent duplicates
-                                this.setState({
-                                    selectedFeatureIds: new Set(this.state.selectedFeatureIds).add(featureId)
-                                });
-
-                                // Query the data layer using the geometry from the clicked feature
-                                const query = dataLayer.createQuery();
-                                query.geometry = queryGeometry;
-                                query.spatialRelationship = 'intersects';
-                                query.outFields = ['*'];
-                                query.returnGeometry = true;
-
-                                const result = await dataLayer.queryFeatures(query);
-                                if (result.features && result.features.length > 0) {
-                                    // Highlight the features that intersect with the query geometry
-                                    await this.highlightSelectedFeatures(result.features);
-                                }
-
-                                // Add the geometry to selected geometries for label generation
-                                this.addSelectedGeometry(queryGeometry);
-                            }
-                            break
+                        // STRICT CHECK: Only accept features from the configured SELECTION layer
+                        if (graphicHit.graphic &&
+                            graphicHit.graphic.layer &&
+                            graphicHit.graphic.layer.id === selectionLayer.id) {
+                            matchingHit = graphicHit;
+                            console.log(`[Widget ${widgetId}] Found matching hit on selection layer!`)
+                            break;
                         }
+                    }
+
+                    // If no matching hit found on the configured selection layer, ignore this click
+                    if (!matchingHit) {
+                        console.log(`[Widget ${widgetId}] No matching hit on selection layer, ignoring click`)
+                        return;
+                    }
+
+                    const graphicHit = matchingHit;
+                    const objectIdField = selectionLayer.objectIdField || 'OBJECTID';
+                    const objectId = graphicHit.graphic.attributes[objectIdField];
+
+                    if (objectId) {
+                        // Create a unique ID for this selection (widgetId + selectionLayerId + objectId)
+                        // Include widget ID to ensure each widget instance tracks its own selections
+                        const featureId = `${this.props.id}_${selectionLayer.id}_${objectId}`;
+
+                        // Check if this selection feature has already been used
+                        if (this.state.selectedFeatureIds.has(featureId)) {
+                            this.showMessage('warning', 'This selection area has already been used.');
+                            return;
+                        }
+
+                        // Use the SELECTION layer's geometry for querying
+                        const selectionGeometry = graphicHit.graphic.geometry;
+                        const { bufferDistance, bufferUnit } = this.state;
+                        const view = this.state.mapView!.view;
+
+                        // Apply buffering logic to the selection geometry
+                        let bufferedGeometry;
+                        let queryGeometry;
+
+                        if (bufferDistance > 0) {
+                            try {
+                                const isGeographic = view.spatialReference?.isWGS84 || view.spatialReference?.isWebMercator;
+                                let bufferResult = isGeographic
+                                    ? geometryEngine.geodesicBuffer(selectionGeometry, bufferDistance, bufferUnit as any)
+                                    : geometryEngine.buffer(selectionGeometry, bufferDistance, bufferUnit as any);
+
+                                if (Array.isArray(bufferResult)) {
+                                    bufferResult = bufferResult[0];
+                                }
+
+                                bufferedGeometry = bufferResult;
+                                queryGeometry = bufferedGeometry;
+
+                                // Visualize the original selection feature boundary
+                                this.sketchLayer!.add(new Graphic({
+                                    geometry: selectionGeometry,
+                                    symbol: {
+                                        type: 'simple-fill',
+                                        color: [255, 255, 0, 0.2],  // Yellow for original selection feature
+                                        outline: { color: [255, 255, 0, 1], width: 2 }
+                                    }
+                                }));
+
+                                // Visualize the buffered area
+                                this.sketchLayer!.add(new Graphic({
+                                    geometry: bufferedGeometry,
+                                    symbol: {
+                                        type: 'simple-fill',
+                                        color: [0, 0, 255, 0.1],  // Blue for buffer
+                                        outline: { color: [0, 0, 255, 0.8], width: 2 }
+                                    }
+                                }));
+                            } catch (err) {
+                                this.showMessage('error', 'Error creating buffer geometry.');
+                                return;
+                            }
+                        } else {
+                            // No buffer - use the selection feature's geometry directly
+                            queryGeometry = selectionGeometry;
+                            bufferedGeometry = selectionGeometry;
+
+                            // Visualize the selection feature
+                            this.sketchLayer!.add(new Graphic({
+                                geometry: selectionGeometry,
+                                symbol: {
+                                    type: 'simple-fill',
+                                    color: [255, 255, 0, 0.2],  // Yellow for selection feature
+                                    outline: { color: [255, 255, 0, 1], width: 2 }
+                                }
+                            }));
+                        }
+
+                        // Mark this selection feature as used to prevent duplicates
+                        this.setState({
+                            selectedFeatureIds: new Set(this.state.selectedFeatureIds).add(featureId)
+                        });
+
+                        // Query the DATA layer using the selection geometry
+                        const query = dataLayer.createQuery();
+                        query.geometry = queryGeometry;
+                        query.spatialRelationship = 'intersects';
+                        query.outFields = ['*'];
+                        query.returnGeometry = true;
+
+                        // Get actual count first (not limited by maxRecordCount)
+                        const actualCount = await dataLayer.queryFeatureCount(query);
+
+                        const result = await dataLayer.queryFeatures(query);
+                        if (result.features && result.features.length > 0) {
+                            // Highlight the data features that intersect with the selection geometry
+                            await this.highlightSelectedFeatures(result.features, actualCount);
+                        }
+
+                        // Add the selection geometry for label generation
+                        this.addSelectedGeometry(bufferedGeometry);
                     }
                 }
             } catch (error) {
@@ -1484,7 +1611,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     updateFeatureCount = async (geometries: any[]) => {
-        if (!this.state.selectedLayer || geometries.length === 0) {
+        const activeLayer = this.getCurrentActiveLayer();
+
+        if (!activeLayer || geometries.length === 0) {
             this.setState({ selectedFeatureCount: 0 })
             return
         }
@@ -1508,21 +1637,21 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                         }
                     }
 
-                    const query = this.state.selectedLayer.createQuery()
+                    const query = activeLayer.createQuery()
                     query.geometry = queryGeometry
                     query.spatialRelationship = 'intersects'
                     query.returnGeometry = false
                     query.num = 2000
 
-                    const result = await this.state.selectedLayer.queryFeatureCount(query)
+                    const result = await activeLayer.queryFeatureCount(query)
                     geometryCount = result || 0
                 } catch (queryError) {
                     try {
-                        const simpleQuery = this.state.selectedLayer.createQuery()
+                        const simpleQuery = activeLayer.createQuery()
                         simpleQuery.returnGeometry = false
                         simpleQuery.num = 100
 
-                        const allFeatures = await this.state.selectedLayer.queryFeatures(simpleQuery)
+                        const allFeatures = await activeLayer.queryFeatures(simpleQuery)
 
                         let intersectCount = 0
                         if (allFeatures.features && allFeatures.features.length > 0) {
@@ -1732,12 +1861,18 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
         try {
             const { selectedFields, ownerFields } = this.props.config || {}
+            const activeLayer = this.getCurrentActiveLayer();
 
             // Use the CORRECT field mappings (remove the temporary swap)
             const fieldsToUse = this.state.labelType === 'owner' ? ownerFields : selectedFields;
 
             if (!fieldsToUse) {
                 this.showMessage('error', `No ${this.state.labelType === 'owner' ? 'owner' : 'physical address'} fields configured`)
+                return
+            }
+
+            if (!activeLayer) {
+                this.showMessage('error', 'No layer available for current address type')
                 return
             }
 
@@ -1750,7 +1885,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                             continue;
                         }
 
-                        const geometryFeatures = await this.queryAllFeaturesWithPagination(geometry)
+                        const geometryFeatures = await this.queryAllFeaturesWithPagination(geometry, activeLayer)
                         if (geometryFeatures && geometryFeatures.length > 0) {
                             features.push(...geometryFeatures);
                         }
@@ -1762,15 +1897,15 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 if (features.length > 0) {
                     const uniqueFeatures = features.filter((feature, index, self) =>
                         index === self.findIndex(f =>
-                            f.attributes[this.state.selectedLayer.objectIdField] ===
-                            feature.attributes[this.state.selectedLayer.objectIdField]
+                            f.attributes[activeLayer.objectIdField] ===
+                            feature.attributes[activeLayer.objectIdField]
                         )
                     );
                     features = uniqueFeatures;
                 }
             } else {
                 try {
-                    features = await this.queryAllFeaturesWithPagination()
+                    features = await this.queryAllFeaturesWithPagination(undefined, activeLayer)
                 } catch (allFeaturesError) {
                     this.showMessage('error', 'Unable to retrieve features from the layer');
                     return;
@@ -1799,16 +1934,27 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             throw new Error('No layer available for query');
         }
 
-        const maxFeatures = 2000;
-        const pageSize = 500;
+        const maxFeatures = 40000;
+        const pageSize = 2000;
+        // Calculate max queries needed based on maxFeatures and pageSize
+        const maxQueries = Math.ceil(maxFeatures / pageSize) + 5; // Add buffer for safety
         let allFeatures = [];
         let start = 0;
         let hasMoreFeatures = true;
         let queryCount = 0;
 
-        this.showMessage('info', `Starting paginated query. Target: ${maxFeatures} records`);
+        // Get the actual total count first
+        const countQuery = targetLayer.createQuery();
+        countQuery.returnGeometry = false;
+        if (geometry) {
+            countQuery.geometry = geometry;
+            countQuery.spatialRelationship = 'intersects';
+        }
+        const actualTotal = await targetLayer.queryFeatureCount(countQuery);
 
-        while (hasMoreFeatures && allFeatures.length < maxFeatures && queryCount < 10) {
+        this.showMessage('info', `Starting query for ${actualTotal} records...`);
+
+        while (hasMoreFeatures && allFeatures.length < maxFeatures && queryCount < maxQueries) {
             queryCount++;
             try {
                 const query = targetLayer.createQuery();
@@ -1822,31 +1968,28 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     query.spatialRelationship = 'intersects';
                 }
 
-                this.showMessage('info', `Query ${queryCount}: Requesting ${query.num} records starting at ${start}`);
-
                 const result = await targetLayer.queryFeatures(query);
-
-                this.showMessage('info', `Query ${queryCount}: Received ${result.features?.length || 0} records. ExceededTransferLimit: ${result.exceededTransferLimit}`);
 
                 if (result.features && result.features.length > 0) {
                     allFeatures.push(...result.features);
                     start += result.features.length;
 
+                    // Show progress AFTER adding features (cumulative total)
+                    this.showMessage('info', `Querying... ${allFeatures.length}/${actualTotal} records (+${result.features.length})`);
+
                     if (result.features.length < pageSize || !result.exceededTransferLimit) {
                         hasMoreFeatures = false;
-                        this.showMessage('info', `Query complete. No more features available.`);
                     }
                 } else {
                     hasMoreFeatures = false;
-                    this.showMessage('info', `Query returned no features. Stopping pagination.`);
                 }
 
                 if (start > maxFeatures * 2) {
-                    this.showMessage('warning', `Safety limit reached. Stopping pagination.`);
+                    this.showMessage('warning', `Safety limit reached at ${allFeatures.length} records.`);
                     break;
                 }
             } catch (error: any) {
-                this.showMessage('error', `Query ${queryCount} failed: ${error.message}`);
+                this.showMessage('error', `Query failed at batch ${queryCount}: ${error.message}`);
 
                 if (start === 0) {
                     try {
@@ -1875,7 +2018,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         }
 
         const finalCount = allFeatures.slice(0, maxFeatures).length;
-        this.showMessage('success', `Pagination complete. Total features collected: ${finalCount}`);
+        this.showMessage('success', `Query complete. ${finalCount} records ready for export.`);
         return allFeatures.slice(0, maxFeatures);
     }
 
@@ -1886,16 +2029,70 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         }
 
         try {
-            this.showMessage('info', `📄 PDF Generation: Processing ${features.length} features`);
-            this.showMessage('info', 'Preparing labels for printing...');
+            const originalCount = features.length;
+            let validFeatures = [...features];
+            let blankCount = 0;
+            let duplicateCount = 0;
+
+            // Filter out blank records (where all key address fields are empty) - if enabled
+            if (this.state.filterBlankRecords) {
+                const beforeBlankFilter = validFeatures.length;
+                validFeatures = validFeatures.filter(feature => {
+                    const attrs = feature.attributes;
+                    const name = this.getNameValue(attrs, selectedFields);
+                    const addr1 = this.getFieldValue(attrs, selectedFields.address1);
+                    const city = this.getFieldValue(attrs, selectedFields.city);
+                    const state = this.getFieldValue(attrs, selectedFields.state);
+                    const zip = this.getFieldValue(attrs, selectedFields.zip);
+                    // Keep record if at least one key field has a value
+                    return name || addr1 || city || state || zip;
+                });
+                blankCount = beforeBlankFilter - validFeatures.length;
+            }
+
+            // Deduplicate by all address fields - if enabled
+            if (this.state.filterDuplicateNames) {
+                const beforeDuplicateFilter = validFeatures.length;
+                const seenAddresses = new Set<string>();
+                validFeatures = validFeatures.filter(feature => {
+                    const attrs = feature.attributes;
+                    // Create a composite key from all address fields
+                    const addressKey = [
+                        this.getNameValue(attrs, selectedFields),
+                        this.getFieldValue(attrs, selectedFields.address1),
+                        this.getFieldValue(attrs, selectedFields.city),
+                        this.getFieldValue(attrs, selectedFields.state),
+                        this.getFieldValue(attrs, selectedFields.zip)
+                    ].join('|').toLowerCase().trim();
+
+                    if (seenAddresses.has(addressKey)) {
+                        return false; // Skip duplicate address
+                    }
+                    seenAddresses.add(addressKey);
+                    return true;
+                });
+                duplicateCount = beforeDuplicateFilter - validFeatures.length;
+            }
+
+            // Apply sorting if enabled
+            validFeatures = this.sortFeatures(validFeatures);
+
+            this.showMessage('info', `Preparing ${validFeatures.length} labels for printing...`);
 
             const pdfGenerator = new SimplePDFGenerator();
 
             // For simplified config, both owner and physical addresses use the same structure
             // No complex owner data processing needed
-            pdfGenerator.generateLabelsPDF(features, selectedFields, this.state.labelFormat, this.state.fontSize);
+            pdfGenerator.generateLabelsPDF(validFeatures, selectedFields, this.state.labelFormat, this.state.fontSize);
 
-            this.showMessage('success', `Generated mailing_labels.pdf with ${features.length} mailing labels successfully!`);
+            let filterInfo = '';
+            if (blankCount > 0 || duplicateCount > 0) {
+                const parts = [];
+                if (blankCount > 0) parts.push(`${blankCount} blank`);
+                if (duplicateCount > 0) parts.push(`${duplicateCount} duplicate`);
+                filterInfo = ` (filtered ${parts.join(', ')})`;
+            }
+            this.showMessage('success', `Generated mailing_labels.pdf with ${validFeatures.length} labels${filterInfo}!`);
 
         } catch (error: any) {
             this.showMessage('error', `PDF generation failed: ${error.message}`);
@@ -1940,16 +2137,64 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             return;
         }
 
+        const originalCount = features.length;
+        let validFeatures = [...features];
+        let blankCount = 0;
+        let duplicateCount = 0;
+
+        // Filter out blank records (where all key address fields are empty) - if enabled
+        if (this.state.filterBlankRecords) {
+            const beforeBlankFilter = validFeatures.length;
+            validFeatures = validFeatures.filter(feature => {
+                const attrs = feature.attributes;
+                const name = this.getNameValue(attrs, selectedFields);
+                const addr1 = this.getFieldValue(attrs, selectedFields.address1);
+                const city = this.getFieldValue(attrs, selectedFields.city);
+                const state = this.getFieldValue(attrs, selectedFields.state);
+                const zip = this.getFieldValue(attrs, selectedFields.zip);
+                // Keep record if at least one key field has a value
+                return name || addr1 || city || state || zip;
+            });
+            blankCount = beforeBlankFilter - validFeatures.length;
+        }
+
+        // Deduplicate by all address fields - if enabled
+        if (this.state.filterDuplicateNames) {
+            const beforeDuplicateFilter = validFeatures.length;
+            const seenAddresses = new Set<string>();
+            validFeatures = validFeatures.filter(feature => {
+                const attrs = feature.attributes;
+                // Create a composite key from all address fields
+                const addressKey = [
+                    this.getNameValue(attrs, selectedFields),
+                    this.getFieldValue(attrs, selectedFields.address1),
+                    this.getFieldValue(attrs, selectedFields.city),
+                    this.getFieldValue(attrs, selectedFields.state),
+                    this.getFieldValue(attrs, selectedFields.zip)
+                ].join('|').toLowerCase().trim();
+
+                if (seenAddresses.has(addressKey)) {
+                    return false; // Skip duplicate address
+                }
+                seenAddresses.add(addressKey);
+                return true;
+            });
+            duplicateCount = beforeDuplicateFilter - validFeatures.length;
+        }
+
+        // Apply sorting if enabled
+        validFeatures = this.sortFeatures(validFeatures);
+
         let headers: string[];
         let csvContent: string[];
 
-        if (this.state.exportAllFields && features.length > 0) {
+        if (this.state.exportAllFields && validFeatures.length > 0) {
             // Export all fields - use all attribute keys from the first feature
-            const allFieldNames = Object.keys(features[0].attributes);
+            const allFieldNames = Object.keys(validFeatures[0].attributes);
             headers = allFieldNames;
             csvContent = [headers.join(',')];
 
-            features.forEach(feature => {
+            validFeatures.forEach(feature => {
                 const attrs = feature.attributes;
                 const row = allFieldNames.map(fieldName => {
                     const value = attrs[fieldName];
@@ -1963,7 +2208,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             headers = ['Name', 'Address1', 'Address2', 'City', 'State', 'Zip'];
             csvContent = [headers.join(',')];
 
-            features.forEach(feature => {
+            validFeatures.forEach(feature => {
                 const attrs = feature.attributes;
                 const row = [
                     this.getNameValue(attrs, selectedFields),
@@ -1995,7 +2240,14 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         URL.revokeObjectURL(url);
 
         const fieldType = this.state.exportAllFields ? 'all fields' : 'mailing label fields';
-        this.showMessage('success', `Generated ${filename} with ${features.length} records (${fieldType})!`);
+        let filterInfo = '';
+        if (blankCount > 0 || duplicateCount > 0) {
+            const parts = [];
+            if (blankCount > 0) parts.push(`${blankCount} blank`);
+            if (duplicateCount > 0) parts.push(`${duplicateCount} duplicate`);
+            filterInfo = ` (filtered ${parts.join(', ')})`;
+        }
+        this.showMessage('success', `Generated ${filename} with ${validFeatures.length} records${filterInfo}!`);
     };
 
     activateDrawTool = (tool: 'point' | 'polyline' | 'polygon' | 'rectangle' | 'circle') => {
@@ -2023,6 +2275,33 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             return fieldMappings.nameCustomText;
         }
         return this.getFieldValue(attributes, fieldMappings.name);
+    }
+
+    sortFeatures = (features: any[]): any[] => {
+        const sortField = this.props.config?.sortField;
+        if (!this.state.sortAlphabetically || !sortField) {
+            return features;
+        }
+
+        return [...features].sort((a, b) => {
+            const valueA = (a.attributes[sortField] || '').toString().toLowerCase();
+            const valueB = (b.attributes[sortField] || '').toString().toLowerCase();
+            return valueA.localeCompare(valueB);
+        });
+    }
+
+    getSortFieldAlias = (): string => {
+        const sortField = this.props.config?.sortField;
+        if (!sortField) return '';
+
+        const currentLayer = this.getCurrentActiveLayer();
+        if (currentLayer?.fields) {
+            const field = currentLayer.fields.find((f: any) => f.name === sortField);
+            if (field) {
+                return field.alias || field.name;
+            }
+        }
+        return sortField;
     }
 
     render() {
@@ -2076,7 +2355,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         ];
 
         return jsx('div', { style: { height: '100%', padding: '12px', background: '#fff', overflowY: 'auto', fontFamily: 'Avenir Next, Arial, sans-serif' } },
-            jsx('h2', { style: { margin: '0 0 12px', fontSize: '18px', color: '#323232', fontWeight: '600' } }, 'Mailing Labels'),
+            jsx('h2', { style: { margin: '0 0 12px', fontSize: '18px', color: '#323232', fontWeight: '600' } }, this.props.config?.widgetTitle || 'Mailing Labels'),
 
             mapWidgetId && jsx(JimuMapViewComponent, { useMapWidgetId: mapWidgetId, onActiveViewChange: this.onActiveViewChange }),
 
@@ -2138,8 +2417,17 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 )
             ),
 
+            // Layer info section - show selection layer and data layer
+            enableGeometrySelection && (this.state.selectionLayer || currentLayer) && jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#e7f3ff', borderRadius: '4px', border: '1px solid #b8daff' } },
+                jsx('div', { style: { fontWeight: '600', marginBottom: '4px', color: '#004085', fontSize: '12px' } }, 'Layer Configuration'),
+                jsx('div', { style: { fontSize: '11px', color: '#004085' } },
+                    jsx('div', null, `Click on: ${this.state.selectionLayer?.title || 'Not configured'}`),
+                    jsx('div', null, `Query data from: ${currentLayer?.title || 'Not configured'}`)
+                )
+            ),
+
             enableGeometrySelection && currentLayer && jsx('div', { style: { marginBottom: '16px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
-                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'Draw Selection Areas'),
+                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'Selection Tools'),
                 jsx('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
                     drawTools.map(({ tool, icon, label }) =>
                         jsx(Button, {
@@ -2178,17 +2466,47 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 `${this.state.selectedGeometries.length} selection area(s), ${this.state.selectedFeatureCount} features`
             ),
 
-            // CSV Export Options
+            // Export Options
             jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
-                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'CSV Export Options'),
-                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' } },
+                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'Export Options'),
+                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginBottom: '6px' } },
+                    jsx('input', {
+                        type: 'checkbox',
+                        checked: this.state.filterBlankRecords,
+                        onChange: (e) => this.setState({ filterBlankRecords: e.target.checked })
+                    }),
+                    jsx('span', { style: { fontSize: '14px', color: '#495057' } },
+                        'Remove empty records')
+                ),
+                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginBottom: '6px' } },
+                    jsx('input', {
+                        type: 'checkbox',
+                        checked: this.state.filterDuplicateNames,
+                        onChange: (e) => this.setState({ filterDuplicateNames: e.target.checked })
+                    }),
+                    jsx('span', { style: { fontSize: '14px', color: '#495057' } },
+                        'Remove duplicate addresses')
+                ),
+                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginBottom: '6px' } },
                     jsx('input', {
                         type: 'checkbox',
                         checked: this.state.exportAllFields,
                         onChange: (e) => this.setState({ exportAllFields: e.target.checked })
                     }),
                     jsx('span', { style: { fontSize: '14px', color: '#495057' } },
-                        'Export all fields (instead of only mailing label fields)')
+                        'Export all fields (CSV only)')
+                ),
+                jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: this.props.config?.sortField ? 'pointer' : 'not-allowed', opacity: this.props.config?.sortField ? 1 : 0.5 } },
+                    jsx('input', {
+                        type: 'checkbox',
+                        checked: this.state.sortAlphabetically,
+                        disabled: !this.props.config?.sortField,
+                        onChange: (e) => this.setState({ sortAlphabetically: e.target.checked })
+                    }),
+                    jsx('span', { style: { fontSize: '14px', color: '#495057' } },
+                        this.props.config?.sortField
+                            ? (this.props.config?.sortCheckboxLabel || `Sort A-Z by ${this.getSortFieldAlias()}`)
+                            : 'Sort A-Z (configure sort field in settings)')
                 )
             ),
 

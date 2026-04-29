@@ -5,6 +5,9 @@ import { React, Immutable, DataSourceManager, getAppStore } from 'jimu-core'
 import { MapViewManager } from 'jimu-arcgis'
 
 interface Config {
+    widgetTitle?: string // Custom title for the widget header
+    sortField?: string // Field to use for sorting results
+    sortCheckboxLabel?: string // Custom label for the sort checkbox
     useMapWidgetIds?: string[] | any // Allow both regular array and ImmutableArray
     selectedLayerId?: string
     ownerLayerId?: string // Separate layer for owner addresses
@@ -702,6 +705,63 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
 
         return (
             <div className="widget-setting-mailing-labels">
+                <SettingSection title="Widget Title">
+                    <SettingRow>
+                        <Label>Widget Header Text:</Label>
+                        <TextInput
+                            placeholder="Enter widget title"
+                            value={config.widgetTitle || 'Mailing Labels'}
+                            onChange={(evt) => this.updateConfig({ widgetTitle: evt.target.value })}
+                            style={{ width: '100%' }}
+                        />
+                    </SettingRow>
+                </SettingSection>
+
+                <SettingSection title="Sort Configuration">
+                    <div style={{ marginBottom: '15px', padding: '10px', borderRadius: '5px', border: '1px solid #dee2e6' }}>
+                        <p style={{ margin: '0', fontSize: '12px', color: '#495057' }}>
+                            Select a field to use for sorting exported data alphabetically (A-Z). Users can enable/disable sorting in the widget.
+                        </p>
+                    </div>
+                    <SettingRow>
+                        <Label>Sort Field:</Label>
+                        <Select
+                            placeholder="Select field for sorting..."
+                            value={config.sortField || ''}
+                            onChange={(evt) => this.updateConfig({ sortField: evt.target.value })}
+                        >
+                            <Option value="">-- No Sort Field --</Option>
+                            {/* Use physical layer fields if available, otherwise owner layer fields */}
+                            {(availableFields.length > 0 ? availableFields : ownerAvailableFields).map((field: any) => (
+                                <Option key={field.name} value={field.name}>
+                                    {field.alias || field.name}
+                                </Option>
+                            ))}
+                        </Select>
+                    </SettingRow>
+                    {availableFields.length === 0 && ownerAvailableFields.length === 0 && (
+                        <SettingRow>
+                            <div style={{ fontSize: '11px', color: '#6c757d', fontStyle: 'italic' }}>
+                                Configure a data layer first to see available sort fields.
+                            </div>
+                        </SettingRow>
+                    )}
+                    <SettingRow>
+                        <Label>Custom Checkbox Label (optional):</Label>
+                        <TextInput
+                            placeholder="e.g., Sort alphabetically by owner"
+                            value={config.sortCheckboxLabel || ''}
+                            onChange={(evt) => this.updateConfig({ sortCheckboxLabel: evt.target.value })}
+                            style={{ width: '100%' }}
+                        />
+                    </SettingRow>
+                    <SettingRow>
+                        <div style={{ fontSize: '11px', color: '#6c757d' }}>
+                            Leave blank to use default: "Sort A-Z by [field name]"
+                        </div>
+                    </SettingRow>
+                </SettingSection>
+
                 <SettingSection title="Map Configuration">
                     <SettingRow>
                         <Label>Select Map Widget:</Label>
@@ -886,7 +946,7 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                             <SettingSection title="Geometry Selection">
                                 <div style={{ marginBottom: '15px', padding: '10px', borderRadius: '5px', border: '1px solid #dee2e6' }}>
                                     <p style={{ margin: '0', fontSize: '12px', color: '#495057' }}>
-                                        🎯 Allow users to draw areas on the map to filter which features get included in mailing labels.
+                                        🎯 Allow users to click on features or draw areas on the map to select which data gets included in mailing labels.
                                     </p>
                                 </div>
                                 <SettingRow>
@@ -900,9 +960,9 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                 {enableGeometrySelection && (
                                     <>
                                         <SettingRow>
-                                            <Label>Selection Layer (for filtering):</Label>
+                                            <Label>Selecting Layer (click to get geometry):</Label>
                                             <Select
-                                                placeholder="Select layer for area selection..."
+                                                placeholder="Select layer to click on..."
                                                 value={selectionLayerId}
                                                 onChange={this.onSelectionLayerChange}
                                             >
@@ -913,6 +973,11 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                                     </Option>
                                                 ))}
                                             </Select>
+                                        </SettingRow>
+                                        <SettingRow>
+                                            <div style={{ fontSize: '11px', color: '#6c757d', marginTop: '-8px', marginBottom: '8px' }}>
+                                                💡 This is the layer users click on to get selection geometry (e.g., Lakes, Townships). The geometry from this layer will be used to query the data layer above.
+                                            </div>
                                         </SettingRow>
 
                                         <SettingRow>
@@ -986,6 +1051,11 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                             <div style={{ marginBottom: '8px' }}>
                                                 <strong>🎨 Geometry Selection:</strong> Enabled ({selectionMethod})
                                             </div>
+                                            {selectionLayerId && (
+                                                <div style={{ marginBottom: '8px' }}>
+                                                    <strong>🖱️ Selecting Layer:</strong> {availableLayers.find(l => l.id === selectionLayerId)?.title || 'Layer not found'}
+                                                </div>
+                                            )}
                                             {(config.bufferDistance || 0) > 0 && (
                                                 <div style={{ marginBottom: '8px' }}>
                                                     <strong>📏 Default Buffer:</strong> {config.bufferDistance} {config.bufferUnit}
