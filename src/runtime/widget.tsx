@@ -214,6 +214,7 @@ interface State {
     selectedAttributeValues: string[]  // Values the user has checked in the attribute dropdown
     attributeOptions: string[]  // Resolved list of values shown in the attribute dropdown
     attributeDropdownOpen: boolean  // Whether the attribute value dropdown is open
+    attributeFilter: string  // Text typed by the user to filter the attribute dropdown
     attributeHighlightHandles: __esri.Handle[]  // Highlight handles created by attribute selection
 }
 
@@ -278,6 +279,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             selectedAttributeValues: [],
             attributeOptions: [],
             attributeDropdownOpen: false,
+            attributeFilter: '',
             attributeHighlightHandles: []
         }
     }
@@ -2745,33 +2747,49 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 this.state.attributeOptions.length === 0
                     ? jsx('div', { style: { fontSize: '12px', color: '#6c757d' } }, 'No values available for the configured field.')
                     : jsx('div', { style: { position: 'relative' } },
-                        jsx('button', {
-                            type: 'button',
-                            onClick: () => this.setState({ attributeDropdownOpen: !this.state.attributeDropdownOpen }),
-                            style: { width: '100%', textAlign: 'left', padding: '6px 8px', fontSize: '13px', borderRadius: '4px', border: '1px solid #ccc', background: '#fff', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }
-                        },
-                            jsx('span', null, this.state.selectedAttributeValues.length > 0
-                                ? `${this.state.selectedAttributeValues.length} selected`
-                                : 'Select values...'),
-                            jsx('span', { style: { color: '#6c757d' } }, this.state.attributeDropdownOpen ? '▲' : '▼')
+                        // Text input: type to filter, or click the caret to open the list
+                        jsx('div', { style: { display: 'flex', alignItems: 'center', border: '1px solid #ccc', borderRadius: '4px', background: '#fff' } },
+                            jsx('input', {
+                                type: 'text',
+                                value: this.state.attributeFilter,
+                                placeholder: this.state.selectedAttributeValues.length > 0
+                                    ? `${this.state.selectedAttributeValues.length} selected — type to filter...`
+                                    : 'Type to filter or click to select...',
+                                onChange: (e) => this.setState({ attributeFilter: e.target.value, attributeDropdownOpen: true }),
+                                onFocus: () => this.setState({ attributeDropdownOpen: true }),
+                                style: { flex: 1, padding: '6px 8px', fontSize: '13px', border: 'none', borderRadius: '4px', outline: 'none', background: 'transparent' }
+                            }),
+                            jsx('span', {
+                                onClick: () => this.setState({ attributeDropdownOpen: !this.state.attributeDropdownOpen }),
+                                style: { padding: '0 8px', color: '#6c757d', cursor: 'pointer', userSelect: 'none' }
+                            }, this.state.attributeDropdownOpen ? '▲' : '▼')
                         ),
                         this.state.attributeDropdownOpen && jsx('div', {
                             style: { maxHeight: '220px', overflowY: 'auto', border: '1px solid #ccc', borderTop: 'none', borderRadius: '0 0 4px 4px', background: '#fff', padding: '8px' }
                         },
-                            this.state.attributeOptions.map((value, idx) => {
-                                const checked = this.state.selectedAttributeValues.indexOf(value) !== -1
-                                return jsx('label', {
-                                    key: idx,
-                                    style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginBottom: '6px', fontSize: '13px', color: '#495057' }
-                                },
-                                    jsx('input', {
-                                        type: 'checkbox',
-                                        checked: checked,
-                                        onChange: (e) => this.onAttributeValueToggle(value, e.target.checked)
-                                    }),
-                                    jsx('span', null, value)
+                            (() => {
+                                const filterText = this.state.attributeFilter.trim().toLowerCase()
+                                const filtered = this.state.attributeOptions.filter(value =>
+                                    filterText === '' || `${value}`.toLowerCase().includes(filterText)
                                 )
-                            })
+                                if (filtered.length === 0) {
+                                    return jsx('div', { style: { fontSize: '13px', color: '#6c757d' } }, `No values match "${this.state.attributeFilter}".`)
+                                }
+                                return filtered.map((value, idx) => {
+                                    const checked = this.state.selectedAttributeValues.indexOf(value) !== -1
+                                    return jsx('label', {
+                                        key: idx,
+                                        style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginBottom: '6px', fontSize: '13px', color: '#495057' }
+                                    },
+                                        jsx('input', {
+                                            type: 'checkbox',
+                                            checked: checked,
+                                            onChange: (e) => this.onAttributeValueToggle(value, e.target.checked)
+                                        }),
+                                        jsx('span', null, value)
+                                    )
+                                })
+                            })()
                         )
                     )
             ),

@@ -63,6 +63,7 @@ interface State {
     uniqueValues: any[]
     isLoadingValues: boolean
     valuesError: string | null
+    valueFilter: string // Text filter for the unique-values checkbox list
 }
 
 export default class Setting extends React.PureComponent<AllWidgetSettingProps<Config>, State> {
@@ -112,7 +113,8 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
             layerLoadError: null,
             uniqueValues: [],
             isLoadingValues: false,
-            valuesError: null
+            valuesError: null,
+            valueFilter: ''
         }
     }
 
@@ -522,7 +524,7 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
             attributeSelectionField: field,
             attributeSelectionValues: []
         })
-        this.setState({ uniqueValues: [], valuesError: null })
+        this.setState({ uniqueValues: [], valuesError: null, valueFilter: '' })
     }
 
     // Query the physical layer for the distinct values of the configured field
@@ -1188,24 +1190,45 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                                                     </div>
                                                                 </SettingRow>
                                                                 <SettingRow>
+                                                                    <TextInput
+                                                                        placeholder="Filter values (e.g. LID)..."
+                                                                        value={this.state.valueFilter}
+                                                                        onChange={(evt) => this.setState({ valueFilter: evt.target.value })}
+                                                                        style={{ width: '100%' }}
+                                                                    />
+                                                                </SettingRow>
+                                                                <SettingRow>
                                                                     <div style={{ maxHeight: '200px', overflowY: 'auto', width: '100%', border: '1px solid #dee2e6', borderRadius: '4px', padding: '8px' }}>
-                                                                        {this.state.uniqueValues.map((value: any, idx: number) => {
-                                                                            const strValue = `${value}`
-                                                                            const checked = allowedValuesArray.indexOf(strValue) !== -1
-                                                                            return (
-                                                                                <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                                                                                    <input
-                                                                                        type="checkbox"
-                                                                                        checked={checked}
-                                                                                        onChange={(e) => this.onToggleAllowedValue(strValue, e.target.checked)}
-                                                                                        id={`attr-value-${idx}`}
-                                                                                    />
-                                                                                    <label htmlFor={`attr-value-${idx}`} style={{ fontSize: '12px', margin: 0 }}>
-                                                                                        {strValue}
-                                                                                    </label>
-                                                                                </div>
+                                                                        {(() => {
+                                                                            const filterText = this.state.valueFilter.trim().toLowerCase()
+                                                                            const filtered = this.state.uniqueValues.filter((value: any) =>
+                                                                                filterText === '' || `${value}`.toLowerCase().includes(filterText)
                                                                             )
-                                                                        })}
+                                                                            if (filtered.length === 0) {
+                                                                                return (
+                                                                                    <div style={{ fontSize: '12px', color: '#6c757d' }}>
+                                                                                        No values match "{this.state.valueFilter}".
+                                                                                    </div>
+                                                                                )
+                                                                            }
+                                                                            return filtered.map((value: any, idx: number) => {
+                                                                                const strValue = `${value}`
+                                                                                const checked = allowedValuesArray.indexOf(strValue) !== -1
+                                                                                return (
+                                                                                    <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                                                                                        <input
+                                                                                            type="checkbox"
+                                                                                            checked={checked}
+                                                                                            onChange={(e) => this.onToggleAllowedValue(strValue, e.target.checked)}
+                                                                                            id={`attr-value-${idx}`}
+                                                                                        />
+                                                                                        <label htmlFor={`attr-value-${idx}`} style={{ fontSize: '12px', margin: 0 }}>
+                                                                                            {strValue}
+                                                                                        </label>
+                                                                                    </div>
+                                                                                )
+                                                                            })
+                                                                        })()}
                                                                     </div>
                                                                 </SettingRow>
                                                                 <SettingRow>
