@@ -43,6 +43,11 @@ interface Config {
     selectionMethod?: 'click' | 'draw' | 'both'
     bufferDistance?: number
     bufferUnit?: string
+    // Select by Attribute
+    enableAttributeSelection?: boolean
+    attributeSelectionField?: string
+    attributeSelectionValues?: string[]
+    attributeSelectionLabel?: string
 }
 
 interface State {
@@ -54,6 +59,10 @@ interface State {
     ownerSelectedLayer: any // Selected owner layer
     isLoadingLayers: boolean
     layerLoadError: string | null
+    // Unique values for the attribute selection field
+    uniqueValues: any[]
+    isLoadingValues: boolean
+    valuesError: string | null
 }
 
 export default class Setting extends React.PureComponent<AllWidgetSettingProps<Config>, State> {
@@ -100,7 +109,10 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
             selectedLayer: null,
             ownerSelectedLayer: null,
             isLoadingLayers: false,
-            layerLoadError: null
+            layerLoadError: null,
+            uniqueValues: [],
+            isLoadingValues: false,
+            valuesError: null
         }
     }
 
@@ -498,6 +510,71 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
         this.updateConfig({ enableGeometrySelection: checked })
     }
 
+    onAttributeSelectionToggle = (event: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
+        this.updateConfig({ enableAttributeSelection: checked })
+    }
+
+    // Change the field used for attribute selection. Reset any previously
+    // curated values and cached unique values, since they belong to the old field.
+    onAttributeFieldChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
+        const field = evt.target.value
+        this.updateConfig({
+            attributeSelectionField: field,
+            attributeSelectionValues: []
+        })
+        this.setState({ uniqueValues: [], valuesError: null })
+    }
+
+    // Query the physical layer for the distinct values of the configured field
+    // so the admin can curate which values are exposed in the runtime widget.
+    loadUniqueValues = async () => {
+        const field = this.state.config.attributeSelectionField
+        const layerWrapper = this.state.selectedLayer
+
+        if (!field) {
+            this.setState({ valuesError: 'Select a field first.' })
+            return
+        }
+        if (!layerWrapper?.layer) {
+            this.setState({ valuesError: 'Physical address layer is not loaded yet. Select the layer above first.' })
+            return
+        }
+
+        this.setState({ isLoadingValues: true, valuesError: null })
+
+        try {
+            const layer = layerWrapper.layer
+            const query = layer.createQuery()
+            query.where = '1=1'
+            query.outFields = [field]
+            query.returnDistinctValues = true
+            query.orderByFields = [field]
+            query.returnGeometry = false
+            query.num = 2000
+
+            const result = await layer.queryFeatures(query)
+            const values = (result.features || [])
+                .map((f: any) => f.attributes[field])
+                .filter((v: any) => v !== null && v !== undefined && `${v}`.trim() !== '')
+
+            this.setState({ uniqueValues: values, isLoadingValues: false })
+        } catch (error) {
+            console.error('Error loading unique values:', error)
+            this.setState({ isLoadingValues: false, valuesError: 'Unable to load values from the layer.' })
+        }
+    }
+
+    // Toggle a value in the curated allowed-values list
+    onToggleAllowedValue = (value: string, checked: boolean) => {
+        const raw = this.state.config.attributeSelectionValues
+        const current: string[] = Array.isArray(raw) ? raw :
+            (raw as any)?.asMutable ? (raw as any).asMutable() : []
+        const next = checked
+            ? [...current, value]
+            : current.filter(v => v !== value)
+        this.updateConfig({ attributeSelectionValues: next })
+    }
+
     onSelectionMethodChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
         this.updateConfig({ selectionMethod: evt.target.value as any })
     }
@@ -696,8 +773,16 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
             enableGeometrySelection = false,
             selectionMethod = 'click',
             bufferDistance = 0,
-            bufferUnit = 'feet'
+            bufferUnit = 'feet',
+            enableAttributeSelection = false,
+            attributeSelectionField = '',
+            attributeSelectionValues = [],
+            attributeSelectionLabel = ''
         } = config
+
+        // Handle ImmutableArray for the curated attribute values
+        const allowedValuesArray: string[] = Array.isArray(attributeSelectionValues) ? attributeSelectionValues :
+            (attributeSelectionValues as any)?.asMutable ? (attributeSelectionValues as any).asMutable() : []
 
         // Handle both regular array and ImmutableArray for useMapWidgetIds
         const mapWidgetIdsArray = Array.isArray(useMapWidgetIds) ? useMapWidgetIds :
@@ -1015,6 +1100,127 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                                 💡 This will be the default buffer distance when the app starts. Users can change it in the widget.
                                             </div>
                                         </SettingRow>
+                                    </>
+                                )}
+                            </SettingSection>
+                        )}
+
+                        {/* 7. Select by Attribute */}
+                        {(selectedLayerId || ownerLayerId) && (
+                            <SettingSection title="Select by Attribute">
+                                <div style={{ marginBottom: '15px', padding: '10px', borderRadius: '5px', border: '1px solid #dee2e6' }}>
+                                    <p style={{ margin: '0', fontSize: '12px', color: '#495057' }}>
+                                        🔎 Allow users to select features by picking values from a field on the Physical Address layer (e.g. City or Township), instead of clicking the map.
+                                    </p>
+                                </div>
+                                <SettingRow>
+                                    <Label>Enable Attribute Selection:</Label>
+                                    <Switch
+                                        checked={enableAttributeSelection}
+                                        onChange={this.onAttributeSelectionToggle}
+                                    />
+                                </SettingRow>
+
+                                {enableAttributeSelection && (
+                                    <>
+                                        {!selectedLayerId && (
+                                            <SettingRow>
+                                                <div style={{ fontSize: '11px', color: '#cc0000' }}>
+                                                    ⚠️ Configure a Physical Address Data Layer above to use attribute selection.
+                                                </div>
+                                            </SettingRow>
+                                        )}
+
+                                        {selectedLayerId && (
+                                            <>
+                                                <SettingRow>
+                                                    <Label>Selection Field:</Label>
+                                                    <Select
+                                                        placeholder="Select a field..."
+                                                        value={attributeSelectionField}
+                                                        onChange={this.onAttributeFieldChange}
+                                                    >
+                                                        <Option value="">-- Select Field --</Option>
+                                                        {availableFields.map((field: any) => (
+                                                            <Option key={field.name} value={field.name}>
+                                                                {field.alias || field.name}
+                                                            </Option>
+                                                        ))}
+                                                    </Select>
+                                                </SettingRow>
+
+                                                <SettingRow>
+                                                    <Label>Dropdown Label (optional):</Label>
+                                                    <TextInput
+                                                        placeholder="e.g., Select Township"
+                                                        value={attributeSelectionLabel}
+                                                        onChange={(evt) => this.updateConfig({ attributeSelectionLabel: evt.target.value })}
+                                                        style={{ width: '100%' }}
+                                                    />
+                                                </SettingRow>
+
+                                                {attributeSelectionField && (
+                                                    <>
+                                                        <SettingRow>
+                                                            <Button
+                                                                type="primary"
+                                                                size="sm"
+                                                                disabled={this.state.isLoadingValues}
+                                                                onClick={this.loadUniqueValues}
+                                                            >
+                                                                {this.state.isLoadingValues ? 'Loading…' : 'Load values'}
+                                                            </Button>
+                                                        </SettingRow>
+
+                                                        {this.state.valuesError && (
+                                                            <SettingRow>
+                                                                <div style={{ fontSize: '11px', color: '#cc0000' }}>
+                                                                    ⚠️ {this.state.valuesError}
+                                                                </div>
+                                                            </SettingRow>
+                                                        )}
+
+                                                        {this.state.uniqueValues.length > 0 && (
+                                                            <>
+                                                                <SettingRow>
+                                                                    <div style={{ fontSize: '11px', color: '#6c757d', marginBottom: '4px' }}>
+                                                                        💡 Check the values to expose in the widget. Leave all unchecked to expose every value at runtime.
+                                                                    </div>
+                                                                </SettingRow>
+                                                                <SettingRow>
+                                                                    <div style={{ maxHeight: '200px', overflowY: 'auto', width: '100%', border: '1px solid #dee2e6', borderRadius: '4px', padding: '8px' }}>
+                                                                        {this.state.uniqueValues.map((value: any, idx: number) => {
+                                                                            const strValue = `${value}`
+                                                                            const checked = allowedValuesArray.indexOf(strValue) !== -1
+                                                                            return (
+                                                                                <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                                                                                    <input
+                                                                                        type="checkbox"
+                                                                                        checked={checked}
+                                                                                        onChange={(e) => this.onToggleAllowedValue(strValue, e.target.checked)}
+                                                                                        id={`attr-value-${idx}`}
+                                                                                    />
+                                                                                    <label htmlFor={`attr-value-${idx}`} style={{ fontSize: '12px', margin: 0 }}>
+                                                                                        {strValue}
+                                                                                    </label>
+                                                                                </div>
+                                                                            )
+                                                                        })}
+                                                                    </div>
+                                                                </SettingRow>
+                                                                <SettingRow>
+                                                                    <div style={{ fontSize: '11px', color: '#6c757d' }}>
+                                                                        {allowedValuesArray.length > 0
+                                                                            ? `${allowedValuesArray.length} value(s) selected to expose.`
+                                                                            : 'No values selected — all values will be available at runtime.'}
+                                                                    </div>
+                                                                </SettingRow>
+                                                            </>
+                                                        )}
+                                                    </>
+                                                )}
+                                            </>
+                                        )}
                                     </>
                                 )}
                             </SettingSection>

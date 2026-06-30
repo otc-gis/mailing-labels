@@ -44,6 +44,18 @@ export interface Config {
     /** Buffer unit for selections */
     bufferUnit?: string
 
+    /** Whether attribute (field/value) selection is enabled */
+    enableAttributeSelection?: boolean
+
+    /** Field on the physical address layer used for attribute selection */
+    attributeSelectionField?: string
+
+    /** Pre-approved values to expose in the runtime dropdown (empty = expose all distinct values) */
+    attributeSelectionValues?: string[]
+
+    /** Optional custom label shown above the runtime value dropdown */
+    attributeSelectionLabel?: string
+
     /** Address type configuration */
     enabledAddressTypes?: {
         physical?: boolean
@@ -238,6 +250,10 @@ export const DEFAULT_CONFIG: Config = {
     bufferEnabled: false,
     bufferDistance: 0,
     bufferUnit: 'feet',
+    enableAttributeSelection: false,
+    attributeSelectionField: '',
+    attributeSelectionValues: [],
+    attributeSelectionLabel: '',
     showValidation: true,
     maxRecords: 2000
 }
@@ -317,6 +333,18 @@ export interface WidgetState {
 
     /** Selected features */
     selectedFeatures: any[]
+
+    /** Attribute values currently checked by the user */
+    selectedAttributeValues: string[]
+
+    /** Resolved list of values shown in the attribute dropdown */
+    attributeOptions: string[]
+
+    /** Whether the attribute value dropdown is open */
+    attributeDropdownOpen: boolean
+
+    /** Highlight handles created specifically by attribute selection */
+    attributeHighlightHandles: any[]
 
     /** Current label format */
     labelFormat: LabelFormat
