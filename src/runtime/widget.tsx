@@ -800,7 +800,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
             this.sketchVM = new SketchViewModel({
                 view: view,
-                layer: this.sketchLayer
+                layer: this.sketchLayer,
+                // Keep completed selection outlines and buffers fixed in place.
+                updateOnGraphicClick: false
             });
 
             this.sketchVM.on("create", async (event: __esri.SketchViewModelCreateEvent) => {
