@@ -23,6 +23,9 @@ export interface Config {
     /** Selected layer ID for owner address data (optional - can be same as selectedLayerId) */
     ownerLayerId?: string
 
+    /** Layer whose features supply geometry for feature selection */
+    selectionLayerId?: string
+
     /** Physical address field mappings */
     selectedFields?: FieldMappings
 
@@ -76,6 +79,22 @@ export interface Config {
  * Supported label formats
  */
 export type LabelFormat = 'avery5160' | 'avery5161' | 'avery5162' | 'avery5163' | 'avery5164'
+
+export type SelectionMode = 'features' | 'drawing' | 'attributes'
+
+/** Resolve older configurations to a single mode; legacy "both" uses features. */
+export const getSelectionMode = (config?: Pick<Config, 'enableGeometrySelection' | 'enableAttributeSelection' | 'selectionMethod'>): SelectionMode | null => {
+    if (config?.enableAttributeSelection) return 'attributes'
+    if (!config?.enableGeometrySelection) return null
+    return config.selectionMethod === 'draw' ? 'drawing' : 'features'
+}
+
+/** Turning on a switch also turns off the other selection modes. */
+export const getSelectionModeUpdates = (mode: SelectionMode, enabled: boolean): Pick<Config, 'enableGeometrySelection' | 'enableAttributeSelection' | 'selectionMethod'> => ({
+    enableGeometrySelection: enabled && mode !== 'attributes',
+    enableAttributeSelection: enabled && mode === 'attributes',
+    selectionMethod: mode === 'drawing' ? 'draw' : 'click'
+})
 
 /**
  * Field mapping interface for address components
@@ -246,7 +265,7 @@ export const DEFAULT_CONFIG: Config = {
     },
     defaultAddressType: 'physical',
     enableGeometrySelection: true,
-    selectionMethod: 'both',
+    selectionMethod: 'click',
     bufferEnabled: false,
     bufferDistance: 0,
     bufferUnit: 'feet',

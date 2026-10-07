@@ -7,12 +7,12 @@ import { TrashOutlined } from 'jimu-icons/outlined/editor/trash'
 import { ClearOutlined } from 'jimu-icons/outlined/editor/clear'
 
 // Import config types - simplified, no complex owner address config
-import { Config, LabelFormat, FieldMappings } from '../config'
+import { Config, LabelFormat, FieldMappings, getSelectionMode } from '../config'
 
 // Import ArcGIS modules - simplified to avoid conflicts
 import Graphic from 'esri/Graphic'
 import GraphicsLayer from 'esri/layers/GraphicsLayer'
-import geometryEngine from 'esri/geometry/geometryEngine'
+import * as geometryEngine from 'esri/geometry/geometryEngine'
 import Polygon from 'esri/geometry/Polygon'
 import Point from 'esri/geometry/Point'
 import SketchViewModel from "esri/widgets/Sketch/SketchViewModel";
@@ -301,6 +301,21 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
     componentDidUpdate(prevProps: AllWidgetProps<Config>) {
         const widgetId = this.props.id;
+        const selectionMode = getSelectionMode(this.props.config);
+
+        if (getSelectionMode(prevProps.config) !== selectionMode) {
+            this.sketchVM?.cancel();
+            this.resetWidgetState();
+            if (this.state.mapView) this.setupGraphicsLayer(this.state.mapView);
+        }
+
+        if (prevProps.config?.bufferDistance !== this.props.config?.bufferDistance ||
+            prevProps.config?.bufferUnit !== this.props.config?.bufferUnit) {
+            this.setState({
+                bufferDistance: Math.max(0, this.props.config?.bufferDistance || 0),
+                bufferUnit: this.props.config?.bufferUnit || 'feet'
+            });
+        }
 
         if (this.props.state === "CLOSED" && prevProps.state !== "CLOSED") {
             this.handleWidgetClose();
@@ -326,13 +341,13 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
         // FALLBACK: If we have a mapView but click handler not registered, try to set up again
         // This handles the case where setupGraphicsLayer failed or wasn't called
-        if (this.state.mapView && !this.clickHandlerRegistered && this.props.config?.enableGeometrySelection) {
+        if (this.state.mapView && !this.clickHandlerRegistered && selectionMode === 'features') {
             console.log(`[Widget ${widgetId}] Click handler not registered, retrying setupGraphicsLayer...`)
             this.setupGraphicsLayer(this.state.mapView)
         }
 
         // FALLBACK: Ensure the graphics layer exists when only attribute selection is enabled
-        if (this.state.mapView && !this.state.graphicsLayer && this.props.config?.enableAttributeSelection) {
+        if (this.state.mapView && !this.state.graphicsLayer && selectionMode) {
             console.log(`[Widget ${widgetId}] Graphics layer missing for attribute selection, retrying setupGraphicsLayer...`)
             this.setupGraphicsLayer(this.state.mapView)
         }
@@ -806,14 +821,20 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             });
 
             this.sketchVM.on("create", async (event: __esri.SketchViewModelCreateEvent) => {
+                if (event.state === "cancel") {
+                    this.setState({ isDrawing: false, currentTool: '' });
+                    return;
+                }
                 if (event.state !== "complete") return;
+                if (getSelectionMode(this.props.config) !== 'drawing') return;
 
                 const { bufferDistance, bufferUnit } = this.state;
                 const geometry = event.graphic.geometry;
                 const dataLayer = this.getCurrentActiveLayer(); // Data layer (physical or owner)
-                const selectionLayer = this.state.selectionLayer; // Selection layer for filtering
 
                 if (!geometry || !view || !dataLayer) {
+                    this.setState({ isDrawing: false, currentTool: '' });
+                    this.showMessage('error', 'No address data layer available for drawing selection.');
                     return;
                 }
 
@@ -843,66 +864,33 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                             }
                         }));
                     } catch (err) {
+                        this.setState({ isDrawing: false, currentTool: '' });
                         this.showMessage('error', 'Error creating buffer geometry.');
                         return;
                     }
                 } else {
                     const styledGraphic = new Graphic({
                         geometry: geometry,
-                        symbol: {
-                            type: 'simple-fill',
-                            color: [0, 0, 255, 0.1],
-                            outline: {
-                                color: [0, 0, 255, 0.8],
-                                width: 2
-                            }
-                        }
+                        symbol: this.getFallbackHighlightSymbol(geometry.type)
                     });
                     this.sketchLayer!.add(styledGraphic);
                     bufferedGeometry = geometry;
                 }
 
                 try {
-                    let queryGeometry = bufferedGeometry;
-
-                    // If a selection layer is configured, first query the selection layer to get features
-                    // Then use those features' geometries to query the data layer
-                    if (selectionLayer) {
-                        const selectionQuery = selectionLayer.createQuery();
-                        selectionQuery.geometry = bufferedGeometry;
-                        selectionQuery.spatialRelationship = 'intersects';
-                        selectionQuery.returnGeometry = true;
-                        selectionQuery.outFields = ['*'];
-
-                        const selectionResult = await selectionLayer.queryFeatures(selectionQuery);
-
-                        if (selectionResult.features && selectionResult.features.length > 0) {
-                            // Combine all selection feature geometries
-                            const geometries = selectionResult.features.map(f => f.geometry);
-                            queryGeometry = geometryEngine.union(geometries as any);
-                        } else {
-                            this.showMessage('warning', 'No features found in selection layer.');
-                            this.setState({
-                                selectedGeometries: [bufferedGeometry],
-                                selectedFeatureCount: 0,
-                                isDrawing: false,
-                                currentTool: ''
-                            });
-                            return;
-                        }
-                    }
-
-                    // Query the data layer using the geometry (either drawn geometry or selection layer geometry)
+                    // Drawings query the address layer directly, independent of feature selection.
                     const query = dataLayer.createQuery();
-                    query.geometry = queryGeometry;
+                    query.geometry = bufferedGeometry;
                     query.spatialRelationship = 'intersects';
                     query.returnGeometry = true;
                     query.outFields = ['*'];
 
                     // Get actual count first (not limited by maxRecordCount)
-                    const actualCount = await layer.queryFeatureCount(query);
+                    const actualCount = await dataLayer.queryFeatureCount(query);
 
-                    const result = await layer.queryFeatures(query);
+                    const result = await dataLayer.queryFeatures(query);
+
+                    if (getSelectionMode(this.props.config) !== 'drawing') return;
 
                     if (result.features && result.features.length > 0) {
                         await this.highlightSelectedFeatures(result.features, actualCount);
@@ -920,6 +908,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     this.showMessage('success', `${actualCount || 0} features selected and highlighted.`);
                 } catch (err) {
                     this.showMessage('error', 'Failed to select features.');
+                } finally {
+                    this.setState({ isDrawing: false, currentTool: '' });
                 }
             });
 
@@ -1020,9 +1010,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     // Use the admin-curated list when present, otherwise fetch all distinct
     // values of the configured field from the physical address layer.
     resolveAttributeOptions = async (physicalLayer?: any) => {
-        const { enableAttributeSelection, attributeSelectionField, attributeSelectionValues } = this.props.config || {}
+        const { attributeSelectionField, attributeSelectionValues } = this.props.config || {}
 
-        if (!enableAttributeSelection || !attributeSelectionField) {
+        if (getSelectionMode(this.props.config) !== 'attributes' || !attributeSelectionField) {
             this.setState({ attributeOptions: [] })
             return
         }
@@ -1067,6 +1057,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     // Build a SQL "IN" clause from the currently checked attribute values.
     // Returns null when nothing is checked so callers can skip the attribute query.
     getAttributeWhereClause = (): string | null => {
+        if (getSelectionMode(this.props.config) !== 'attributes') return null
         const field = this.props.config?.attributeSelectionField
         const values = this.state.selectedAttributeValues
 
@@ -1208,6 +1199,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
     setupGraphicsLayer = (jimuMapView: JimuMapView) => {
         const { enableGeometrySelection, enableAttributeSelection } = this.props.config || {}
+        const selectionMode = getSelectionMode(this.props.config);
         const widgetId = this.props.id;
 
         console.log(`[Widget ${widgetId}] setupGraphicsLayer called, enableGeometrySelection: ${enableGeometrySelection}, enableAttributeSelection: ${enableAttributeSelection}, clickHandlerRegistered: ${this.clickHandlerRegistered}`)
@@ -1232,20 +1224,17 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             }
 
             // Click handler is only needed for geometry selection
-            if (!enableGeometrySelection || this.clickHandlerRegistered) {
+            if (selectionMode !== 'features' || this.clickHandlerRegistered) {
                 return
             }
 
-            // Default to 'both' if selectionMethod is not configured
-            const selectionMethod = this.props.config?.selectionMethod || 'both'
-            console.log(`[Widget ${widgetId}] Setting up click handler, selectionMethod: ${selectionMethod}`)
-
-            if (selectionMethod === 'click' || selectionMethod === 'both') {
+            if (selectionMode === 'features') {
                 // Register the click handler
                 jimuMapView.view.on('click', (event: __esri.ViewClickEvent) => {
                     // Check if widget is in a state where it should process clicks
                     // Use props.state as a more reliable indicator than internal widgetOpen state
-                    const isWidgetActive = this.props.state !== 'CLOSED' && this.state.selectionLayer;
+                    const isWidgetActive = this.props.state !== 'CLOSED' &&
+                        getSelectionMode(this.props.config) === 'features' && this.state.selectionLayer;
                     console.log(`[Widget ${widgetId}] Click handler fired, widgetOpen: ${this.state.widgetOpen}, propsState: ${this.props.state}, isWidgetActive: ${isWidgetActive}`)
 
                     if (isWidgetActive) {
@@ -1628,6 +1617,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     cancelDrawing = () => {
+        this.sketchVM?.cancel()
         this.clearDrawing()
     }
 
@@ -1641,8 +1631,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     onMapClick = async (event: any) => {
-        // Default to 'both' if selectionMethod is not configured
-        const selectionMethod = this.props.config?.selectionMethod || 'both'
+        if (getSelectionMode(this.props.config) !== 'features') return;
         const widgetId = this.props.id;
 
         // Get the selection layer (the layer you click on to get geometry)
@@ -1661,7 +1650,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             return
         }
 
-        if (selectionMethod === 'click' || selectionMethod === 'both') {
+        if (getSelectionMode(this.props.config) === 'features') {
             try {
                 const response = await this.state.mapView!.view.hitTest(event)
 
@@ -2528,7 +2517,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     };
 
     activateDrawTool = (tool: 'point' | 'polyline' | 'polygon' | 'rectangle' | 'circle') => {
-        if (!this.sketchVM || !this.state.mapView) {
+        if (getSelectionMode(this.props.config) !== 'drawing' || !this.sketchVM || !this.state.mapView) {
             return;
         }
 
@@ -2582,7 +2571,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     render() {
-        const { useMapWidgetIds, selectedFields, ownerFields, enableGeometrySelection, enabledAddressTypes, enableAttributeSelection, attributeSelectionLabel } = this.props.config || {};
+        const { useMapWidgetIds, selectedFields, ownerFields, enabledAddressTypes, attributeSelectionLabel } = this.props.config || {};
+        const selectionMode = getSelectionMode(this.props.config);
+        const enableGeometrySelection = selectionMode === 'features' || selectionMode === 'drawing';
+        const enableAttributeSelection = selectionMode === 'attributes';
         const mapWidgetId = useMapWidgetIds?.[0] || null;
 
         // Determine which address types are enabled
@@ -2695,7 +2687,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             ),
 
             // Layer info section - show selection layer and data layer
-            enableGeometrySelection && (this.state.selectionLayer || currentLayer) && jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#e7f3ff', borderRadius: '4px', border: '1px solid #b8daff' } },
+            selectionMode === 'features' && (this.state.selectionLayer || currentLayer) && jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#e7f3ff', borderRadius: '4px', border: '1px solid #b8daff' } },
                 jsx('div', { style: { fontWeight: '600', marginBottom: '4px', color: '#004085', fontSize: '12px' } }, 'Layer Configuration'),
                 jsx('div', { style: { fontSize: '11px', color: '#004085' } },
                     jsx('div', null, `Click on: ${this.state.selectionLayer?.title || 'Not configured'}`),
@@ -2704,8 +2696,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             ),
 
             enableGeometrySelection && currentLayer && jsx('div', { style: { marginBottom: '16px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
-                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, 'Selection Tools'),
-                jsx('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
+                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, selectionMode === 'drawing' ? 'Select by drawing' : 'Select by features'),
+                selectionMode === 'drawing' && jsx('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
                     drawTools.map(({ tool, icon, label }) =>
                         jsx(Button, {
                             type: this.state.currentTool === tool ? 'primary' : 'default',
@@ -2725,7 +2717,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                         type: 'number',
                         min: 0,
                         value: this.state.bufferDistance.toString(),
-                        onChange: e => this.setState({ bufferDistance: Number(e.target.value) }),
+                        onChange: e => this.setState({ bufferDistance: Math.max(0, Number(e.target.value) || 0) }),
                         style: { width: '5em', padding: '4px', borderRadius: '4px' },
                         title: 'Buffer distance'
                     }),

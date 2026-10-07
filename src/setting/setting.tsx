@@ -3,6 +3,7 @@ import { MapWidgetSelector, SettingSection, SettingRow } from 'jimu-ui/advanced/
 import { TextInput, Label, Switch, Select, Option, NumericInput, Button } from 'jimu-ui'
 import { React, Immutable, DataSourceManager, getAppStore } from 'jimu-core'
 import { MapViewManager } from 'jimu-arcgis'
+import { getSelectionMode, getSelectionModeUpdates } from '../config'
 
 interface Config {
     widgetTitle?: string // Custom title for the widget header
@@ -508,12 +509,16 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
         })
     }
 
-    onGeometrySelectionToggle = (event: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
-        this.updateConfig({ enableGeometrySelection: checked })
+    onFeatureSelectionToggle = (event: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
+        this.updateConfig(getSelectionModeUpdates('features', checked))
+    }
+
+    onDrawingSelectionToggle = (event: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
+        this.updateConfig(getSelectionModeUpdates('drawing', checked))
     }
 
     onAttributeSelectionToggle = (event: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
-        this.updateConfig({ enableAttributeSelection: checked })
+        this.updateConfig(getSelectionModeUpdates('attributes', checked))
     }
 
     // Change the field used for attribute selection. Reset any previously
@@ -575,10 +580,6 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
             ? [...current, value]
             : current.filter(v => v !== value)
         this.updateConfig({ attributeSelectionValues: next })
-    }
-
-    onSelectionMethodChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
-        this.updateConfig({ selectionMethod: evt.target.value as any })
     }
 
     onAddressTypeToggle = (addressType: 'physical' | 'owner', enabled: boolean) => {
@@ -772,15 +773,14 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
             selectionLayerId = '',
             enabledAddressTypes = { physical: true, owner: true },
             defaultAddressType = 'physical',
-            enableGeometrySelection = false,
-            selectionMethod = 'click',
-            bufferDistance = 0,
-            bufferUnit = 'feet',
-            enableAttributeSelection = false,
             attributeSelectionField = '',
             attributeSelectionValues = [],
             attributeSelectionLabel = ''
         } = config
+
+        const selectionMode = getSelectionMode(config)
+        const enableGeometrySelection = selectionMode === 'features' || selectionMode === 'drawing'
+        const enableAttributeSelection = selectionMode === 'attributes'
 
         // Handle ImmutableArray for the curated attribute values
         const allowedValuesArray: string[] = Array.isArray(attributeSelectionValues) ? attributeSelectionValues :
@@ -1028,25 +1028,34 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                             </SettingSection>
                         )}
 
-                        {/* 6. Geometry Selection */}
+                        {/* Only one selection mode can be enabled at a time. */}
                         {(selectedLayerId || ownerLayerId) && (
-                            <SettingSection title="Geometry Selection">
+                            <SettingSection title="Selection Mode">
                                 <div style={{ marginBottom: '15px', padding: '10px', borderRadius: '5px', border: '1px solid #dee2e6' }}>
                                     <p style={{ margin: '0', fontSize: '12px', color: '#495057' }}>
-                                        🎯 Allow users to click on features or draw areas on the map to select which data gets included in mailing labels.
+                                        Choose one selection mode. Enabling a mode turns off the other two.
                                     </p>
                                 </div>
                                 <SettingRow>
-                                    <Label>Enable Geometry Selection:</Label>
+                                    <Label>Select by features:</Label>
                                     <Switch
-                                        checked={enableGeometrySelection}
-                                        onChange={this.onGeometrySelectionToggle}
+                                        checked={selectionMode === 'features'}
+                                        onChange={this.onFeatureSelectionToggle}
                                     />
+                                </SettingRow>
+
+                                <SettingRow>
+                                    <Label>Select by drawing:</Label>
+                                    <Switch checked={selectionMode === 'drawing'} onChange={this.onDrawingSelectionToggle} />
+                                </SettingRow>
+                                <SettingRow>
+                                    <Label>Select by attributes:</Label>
+                                    <Switch checked={enableAttributeSelection} onChange={this.onAttributeSelectionToggle} />
                                 </SettingRow>
 
                                 {enableGeometrySelection && (
                                     <>
-                                        <SettingRow>
+                                        {selectionMode === 'features' && <SettingRow>
                                             <Label>Selecting Layer (click to get geometry):</Label>
                                             <Select
                                                 placeholder="Select layer to click on..."
@@ -1060,21 +1069,12 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                                     </Option>
                                                 ))}
                                             </Select>
-                                        </SettingRow>
-                                        <SettingRow>
+                                        </SettingRow>}
+                                        {selectionMode === 'features' && <SettingRow>
                                             <div style={{ fontSize: '11px', color: '#6c757d', marginTop: '-8px', marginBottom: '8px' }}>
                                                 💡 This is the layer users click on to get selection geometry (e.g., Lakes, Townships). The geometry from this layer will be used to query the data layer above.
                                             </div>
-                                        </SettingRow>
-
-                                        <SettingRow>
-                                            <Label>Selection Method:</Label>
-                                            <Select value={selectionMethod} onChange={this.onSelectionMethodChange}>
-                                                <Option value="click">Click to Select</Option>
-                                                <Option value="draw">Draw Selection Area</Option>
-                                                <Option value="both">Both Click and Draw</Option>
-                                            </Select>
-                                        </SettingRow>
+                                        </SettingRow>}
 
                                         <SettingRow>
                                             <Label>Default Buffer Distance:</Label>
@@ -1108,21 +1108,13 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                         )}
 
                         {/* 7. Select by Attribute */}
-                        {(selectedLayerId || ownerLayerId) && (
-                            <SettingSection title="Select by Attribute">
+                        {(selectedLayerId || ownerLayerId) && enableAttributeSelection && (
+                            <SettingSection title="Attribute Selection Settings">
                                 <div style={{ marginBottom: '15px', padding: '10px', borderRadius: '5px', border: '1px solid #dee2e6' }}>
                                     <p style={{ margin: '0', fontSize: '12px', color: '#495057' }}>
                                         🔎 Allow users to select features by picking values from a field on the Physical Address layer (e.g. City or Township), instead of clicking the map.
                                     </p>
                                 </div>
-                                <SettingRow>
-                                    <Label>Enable Attribute Selection:</Label>
-                                    <Switch
-                                        checked={enableAttributeSelection}
-                                        onChange={this.onAttributeSelectionToggle}
-                                    />
-                                </SettingRow>
-
                                 {enableAttributeSelection && (
                                     <>
                                         {!selectedLayerId && (
@@ -1278,9 +1270,9 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                     {enableGeometrySelection && (
                                         <>
                                             <div style={{ marginBottom: '8px' }}>
-                                                <strong>🎨 Geometry Selection:</strong> Enabled ({selectionMethod})
+                                                <strong>Selection Mode:</strong> {selectionMode === 'drawing' ? 'Select by drawing' : 'Select by features'}
                                             </div>
-                                            {selectionLayerId && (
+                                            {selectionMode === 'features' && selectionLayerId && (
                                                 <div style={{ marginBottom: '8px' }}>
                                                     <strong>🖱️ Selecting Layer:</strong> {availableLayers.find(l => l.id === selectionLayerId)?.title || 'Layer not found'}
                                                 </div>
