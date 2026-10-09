@@ -7,7 +7,7 @@ import { TrashOutlined } from 'jimu-icons/outlined/editor/trash'
 import { ClearOutlined } from 'jimu-icons/outlined/editor/clear'
 
 // Import config types - simplified, no complex owner address config
-import { Config, LabelFormat, FieldMappings, getSelectionMode } from '../config'
+import { Config, LabelFormat, FieldMappings, getSelectionMode, ADDRESS_FIELDS, getAddressValue } from '../config'
 
 // Import ArcGIS modules - simplified to avoid conflicts
 import Graphic from 'esri/Graphic'
@@ -38,26 +38,10 @@ declare global {
 }
 
 // Helper functions - simplified for layer-based addresses only
-function extractOwnerAddress(feature: any, fallbackFields?: any): any {
-    // Simplified - only use layer-based fallback fields since no REST service
-    if (fallbackFields) {
-        return {
-            name: fallbackFields.useCustomName && fallbackFields.nameCustomText
-                ? fallbackFields.nameCustomText
-                : (feature.attributes[fallbackFields.name] || ''),
-            address1: feature.attributes[fallbackFields.address1] || '',
-            address2: feature.attributes[fallbackFields.address2] || '',
-            city: feature.attributes[fallbackFields.city] || '',
-            state: feature.attributes[fallbackFields.state] || '',
-            zip: feature.attributes[fallbackFields.zip] || '',
-            country: feature.attributes[fallbackFields.country] || '',
-            company: feature.attributes[fallbackFields.company] || ''
-        }
-    }
-
-    return {
-        name: '', address1: '', address2: '', city: '', state: '', zip: '', country: '', company: ''
-    }
+function extractOwnerAddress(feature: any, fallbackFields?: FieldMappings): any {
+    const address: any = {}
+    ADDRESS_FIELDS.forEach(field => { address[field] = getAddressValue(feature.attributes, fallbackFields || {}, field) })
+    return address
 }
 
 // Updated SimplePDFGenerator class with ACCURATE Avery specifications
@@ -88,33 +72,26 @@ class SimplePDFGenerator {
 
     private formatAddressLines(attributes: any, selectedFields: any): string[] {
         const lines = [];
-        const name = this.getNameValue(attributes, selectedFields);
-        const addr1 = this.getFieldValue(attributes, selectedFields.address1);
-        const addr2 = this.getFieldValue(attributes, selectedFields.address2);
-        const city = this.getFieldValue(attributes, selectedFields.city);
-        const state = this.getFieldValue(attributes, selectedFields.state);
-        const zip = this.getFieldValue(attributes, selectedFields.zip);
+        const name = getAddressValue(attributes, selectedFields, 'name');
+        const addr1 = getAddressValue(attributes, selectedFields, 'address1');
+        const addr2 = getAddressValue(attributes, selectedFields, 'address2');
+        const city = getAddressValue(attributes, selectedFields, 'city');
+        const state = getAddressValue(attributes, selectedFields, 'state');
+        const zip = getAddressValue(attributes, selectedFields, 'zip');
+        const company = getAddressValue(attributes, selectedFields, 'company');
+        const country = getAddressValue(attributes, selectedFields, 'country');
 
         if (name) lines.push(name);
+        if (company) lines.push(company);
         if (addr1) lines.push(addr1);
         if (addr2) lines.push(addr2);
 
         let cityStateZip = [city, state].filter(Boolean).join(', ');
         if (zip) cityStateZip = cityStateZip ? `${cityStateZip} ${zip}` : zip;
         if (cityStateZip) lines.push(cityStateZip);
+        if (country) lines.push(country);
 
-        return lines.filter(line => line.trim()).slice(0, 4);
-    }
-
-    private getFieldValue(attributes: any, fieldName: string): string {
-        return fieldName ? (attributes[fieldName] || '').toString() : '';
-    }
-
-    private getNameValue(attributes: any, fieldMappings: any): string {
-        if (fieldMappings.useCustomName && fieldMappings.nameCustomText) {
-            return fieldMappings.nameCustomText;
-        }
-        return this.getFieldValue(attributes, fieldMappings.name);
+        return lines.filter(line => line.trim());
     }
 
     private createAndDownloadPDF(labelContent: string[][], specs: any, fontSize: number): void {
@@ -2305,13 +2282,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 const beforeBlankFilter = validFeatures.length;
                 validFeatures = validFeatures.filter(feature => {
                     const attrs = feature.attributes;
-                    const name = this.getNameValue(attrs, selectedFields);
-                    const addr1 = this.getFieldValue(attrs, selectedFields.address1);
-                    const city = this.getFieldValue(attrs, selectedFields.city);
-                    const state = this.getFieldValue(attrs, selectedFields.state);
-                    const zip = this.getFieldValue(attrs, selectedFields.zip);
-                    // Keep record if at least one key field has a value
-                    return name || addr1 || city || state || zip;
+                    return ADDRESS_FIELDS.some(field => getAddressValue(attrs, selectedFields, field).trim());
                 });
                 blankCount = beforeBlankFilter - validFeatures.length;
             }
@@ -2323,13 +2294,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 validFeatures = validFeatures.filter(feature => {
                     const attrs = feature.attributes;
                     // Create a composite key from all address fields
-                    const addressKey = [
-                        this.getNameValue(attrs, selectedFields),
-                        this.getFieldValue(attrs, selectedFields.address1),
-                        this.getFieldValue(attrs, selectedFields.city),
-                        this.getFieldValue(attrs, selectedFields.state),
-                        this.getFieldValue(attrs, selectedFields.zip)
-                    ].join('|').toLowerCase().trim();
+                    const addressKey = ADDRESS_FIELDS.map(field => getAddressValue(attrs, selectedFields, field)).join('|').toLowerCase().trim();
 
                     if (seenAddresses.has(addressKey)) {
                         return false; // Skip duplicate address
@@ -2368,18 +2333,21 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     formatAddressLines = (attributes: any, selectedFields: any) => {
         const lines = []
 
-        const name = this.getNameValue(attributes, selectedFields)
+        const name = getAddressValue(attributes, selectedFields, 'name')
         if (name) lines.push(name)
 
-        const addr1 = this.getFieldValue(attributes, selectedFields.address1)
+        const company = getAddressValue(attributes, selectedFields, 'company')
+        if (company) lines.push(company)
+
+        const addr1 = getAddressValue(attributes, selectedFields, 'address1')
         if (addr1) lines.push(addr1)
 
-        const addr2 = this.getFieldValue(attributes, selectedFields.address2)
+        const addr2 = getAddressValue(attributes, selectedFields, 'address2')
         if (addr2) lines.push(addr2)
 
-        const city = this.getFieldValue(attributes, selectedFields.city)
-        const state = this.getFieldValue(attributes, selectedFields.state)
-        const zip = this.getFieldValue(attributes, selectedFields.zip)
+        const city = getAddressValue(attributes, selectedFields, 'city')
+        const state = getAddressValue(attributes, selectedFields, 'state')
+        const zip = getAddressValue(attributes, selectedFields, 'zip')
 
         let cityStateZip = ''
         if (city) cityStateZip += city
@@ -2394,7 +2362,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
         if (cityStateZip) lines.push(cityStateZip)
 
-        return lines.filter(line => line.trim()).slice(0, 4)
+        const country = getAddressValue(attributes, selectedFields, 'country')
+        if (country) lines.push(country)
+
+        return lines.filter(line => line.trim())
     }
 
     generateCSV = (features: any[], selectedFields: any) => {
@@ -2413,13 +2384,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             const beforeBlankFilter = validFeatures.length;
             validFeatures = validFeatures.filter(feature => {
                 const attrs = feature.attributes;
-                const name = this.getNameValue(attrs, selectedFields);
-                const addr1 = this.getFieldValue(attrs, selectedFields.address1);
-                const city = this.getFieldValue(attrs, selectedFields.city);
-                const state = this.getFieldValue(attrs, selectedFields.state);
-                const zip = this.getFieldValue(attrs, selectedFields.zip);
-                // Keep record if at least one key field has a value
-                return name || addr1 || city || state || zip;
+                return ADDRESS_FIELDS.some(field => getAddressValue(attrs, selectedFields, field).trim());
             });
             blankCount = beforeBlankFilter - validFeatures.length;
         }
@@ -2431,13 +2396,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             validFeatures = validFeatures.filter(feature => {
                 const attrs = feature.attributes;
                 // Create a composite key from all address fields
-                const addressKey = [
-                    this.getNameValue(attrs, selectedFields),
-                    this.getFieldValue(attrs, selectedFields.address1),
-                    this.getFieldValue(attrs, selectedFields.city),
-                    this.getFieldValue(attrs, selectedFields.state),
-                    this.getFieldValue(attrs, selectedFields.zip)
-                ].join('|').toLowerCase().trim();
+                const addressKey = ADDRESS_FIELDS.map(field => getAddressValue(attrs, selectedFields, field)).join('|').toLowerCase().trim();
 
                 if (seenAddresses.has(addressKey)) {
                     return false; // Skip duplicate address
@@ -2471,18 +2430,20 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             });
         } else {
             // Export only configured mailing fields
-            headers = ['Name', 'Address1', 'Address2', 'City', 'State', 'Zip'];
+            headers = ['Name', 'Address1', 'Address2', 'City', 'State', 'Zip', 'Country', 'Company'];
             csvContent = [headers.join(',')];
 
             validFeatures.forEach(feature => {
                 const attrs = feature.attributes;
                 const row = [
-                    this.getNameValue(attrs, selectedFields),
-                    this.getFieldValue(attrs, selectedFields.address1),
-                    this.getFieldValue(attrs, selectedFields.address2),
-                    this.getFieldValue(attrs, selectedFields.city),
-                    this.getFieldValue(attrs, selectedFields.state),
-                    this.getFieldValue(attrs, selectedFields.zip)
+                    getAddressValue(attrs, selectedFields, 'name'),
+                    getAddressValue(attrs, selectedFields, 'address1'),
+                    getAddressValue(attrs, selectedFields, 'address2'),
+                    getAddressValue(attrs, selectedFields, 'city'),
+                    getAddressValue(attrs, selectedFields, 'state'),
+                    getAddressValue(attrs, selectedFields, 'zip'),
+                    getAddressValue(attrs, selectedFields, 'country'),
+                    getAddressValue(attrs, selectedFields, 'company')
                 ];
 
                 const csvRow = row.map(value => `"${(value || '').toString().replace(/"/g, '""')}"`);
@@ -2530,17 +2491,6 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
     getUniqueFilename = (baseName: string, extension: string) => {
         return baseName + extension
-    }
-
-    getFieldValue = (attributes: any, fieldName: string) => {
-        return fieldName ? attributes[fieldName] : ''
-    }
-
-    getNameValue = (attributes: any, fieldMappings: any): string => {
-        if (fieldMappings.useCustomName && fieldMappings.nameCustomText) {
-            return fieldMappings.nameCustomText;
-        }
-        return this.getFieldValue(attributes, fieldMappings.name);
     }
 
     sortFeatures = (features: any[]): any[] => {

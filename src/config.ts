@@ -99,7 +99,13 @@ export const getSelectionModeUpdates = (mode: SelectionMode, enabled: boolean): 
 /**
  * Field mapping interface for address components
  */
+export const ADDRESS_FIELDS = ['name', 'address1', 'address2', 'city', 'state', 'zip', 'country', 'company'] as const
+export type AddressField = typeof ADDRESS_FIELDS[number]
+
 export interface FieldMappings {
+    /** Custom text and toggles for individual address components */
+    customText?: Partial<Record<AddressField, string>>
+    useCustomText?: Partial<Record<AddressField, boolean>>
     /** Field for recipient name */
     name?: string
 
@@ -129,6 +135,19 @@ export interface FieldMappings {
 
     /** Field for company/organization name (optional) */
     company?: string
+}
+
+export const usesCustomAddressText = (fields: FieldMappings, field: AddressField): boolean =>
+    fields.useCustomText?.[field] ?? (field === 'name' && !!fields.useCustomName)
+
+export const getCustomAddressText = (fields: FieldMappings, field: AddressField): string =>
+    fields.customText?.[field] ?? (field === 'name' ? fields.nameCustomText || '' : '')
+
+/** Use custom text even when empty; field-backed numeric values such as zero are retained. */
+export const getAddressValue = (attributes: Record<string, any>, fields: FieldMappings, field: AddressField): string => {
+    if (usesCustomAddressText(fields, field)) return getCustomAddressText(fields, field)
+    const sourceField = fields[field]
+    return sourceField ? String(attributes?.[sourceField] ?? '') : ''
 }
 
 /**

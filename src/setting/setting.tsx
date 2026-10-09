@@ -3,7 +3,7 @@ import { MapWidgetSelector, SettingSection, SettingRow } from 'jimu-ui/advanced/
 import { TextInput, Label, Switch, Select, Option, NumericInput, Button } from 'jimu-ui'
 import { React, Immutable, DataSourceManager, getAppStore } from 'jimu-core'
 import { MapViewManager } from 'jimu-arcgis'
-import { getSelectionMode, getSelectionModeUpdates } from '../config'
+import { getSelectionMode, getSelectionModeUpdates, ADDRESS_FIELDS, AddressField, FieldMappings, usesCustomAddressText, getCustomAddressText } from '../config'
 
 interface Config {
     widgetTitle?: string // Custom title for the widget header
@@ -13,27 +13,9 @@ interface Config {
     selectedLayerId?: string
     ownerLayerId?: string // Separate layer for owner addresses
     selectionLayerId?: string
-    selectedFields?: {
-        name: string
-        nameCustomText: string
-        useCustomName: boolean
-        address1: string
-        address2: string
-        city: string
-        state: string
-        zip: string
-    }
+    selectedFields?: FieldMappings
     // Owner address fields (same structure as physical)
-    ownerFields?: {
-        name: string
-        nameCustomText: string
-        useCustomName: boolean
-        address1: string
-        address2: string
-        city: string
-        state: string
-        zip: string
-    }
+    ownerFields?: FieldMappings
     // Address type configuration
     enabledAddressTypes?: {
         physical?: boolean
@@ -608,161 +590,80 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
         })
     }
 
-    // Helper function to render physical address field mapping section
-    renderPhysicalFieldMappingSection = () => {
-        const { selectedFields = { name: '', nameCustomText: '', useCustomName: false, address1: '', address2: '', city: '', state: '', zip: '' } } = this.state.config
+    onCustomFieldMapping = (addressType: 'physical' | 'owner', field: AddressField, property: 'customText' | 'useCustomText', value: string | boolean) => {
+        const configKey = addressType === 'physical' ? 'selectedFields' : 'ownerFields'
+        const fields = this.state.config[configKey] || {}
+        this.updateConfig({
+            [configKey]: { ...fields, [property]: { ...fields[property], [field]: value } }
+        })
+    }
 
+    renderFieldMappingSection = (addressType: 'physical' | 'owner') => {
+        const physical = addressType === 'physical'
+        const fields = (physical ? this.state.config.selectedFields : this.state.config.ownerFields) || {}
+        const availableFields = physical ? this.state.availableFields : this.state.ownerAvailableFields
+        const onFieldMapping = physical ? this.onPhysicalFieldMapping : this.onOwnerFieldMapping
+        const labels: Record<AddressField, string> = {
+            name: 'Name', address1: 'Address line 1', address2: 'Address line 2',
+            city: 'City', state: 'State', zip: 'Postal / ZIP code', country: 'Country', company: 'Company'
+        }
         return (
-            <div style={{ marginBottom: '20px', padding: '15px', border: '1px solid #007ac3', borderRadius: '5px' }}>
-                <div style={{ marginBottom: '10px', fontWeight: 'bold', color: '#007ac3', fontSize: '14px' }}>
-                    📮 Physical Mailing Address Fields
+            <div style={{ marginBottom: '20px', padding: '15px', border: physical ? '1px solid #007ac3' : '1px solid #28a745', borderRadius: '5px' }}>
+                <div style={{ marginBottom: '10px', fontWeight: 'bold', color: physical ? '#007ac3' : '#28a745', fontSize: '14px' }}>
+                    {physical ? 'Physical Mailing Address Fields' : 'Owner Address Fields'}
                 </div>
                 <div style={{ fontSize: '12px', color: '#6c757d', marginBottom: '15px' }}>
-                    Configure how physical mailing addresses are extracted from your data layer.
+                    Choose a layer field or custom text for each address component.
                 </div>
                 <div className="field-mapping">
-                    {/* Special handling for name field with custom text option */}
-                    <SettingRow>
-                        <Label>Name:</Label>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <input
-                                    type="checkbox"
-                                    checked={selectedFields.useCustomName || false}
-                                    onChange={(e) => this.onPhysicalFieldMapping('useCustomName', e.target.checked)}
-                                    id="physical-useCustomName"
-                                />
-                                <label htmlFor="physical-useCustomName" style={{ fontSize: '12px' }}>
-                                    Use custom text instead of field
-                                </label>
-                            </div>
-
-                            {selectedFields.useCustomName ? (
-                                <TextInput
-                                    placeholder="Enter custom text (e.g., Current Resident)"
-                                    value={selectedFields.nameCustomText || ''}
-                                    onChange={(evt) => this.onPhysicalFieldMapping('nameCustomText', evt.target.value)}
-                                    style={{ maxWidth: '100%', boxSizing: 'border-box' }}
-                                />
-                            ) : (
-                                <Select
-                                    placeholder="Select field for name"
-                                    value={selectedFields.name || ''}
-                                    onChange={(evt) => this.onPhysicalFieldMapping('name', evt.target.value)}
-                                >
-                                    <Option value="">-- Select Field --</Option>
-                                    {this.state.availableFields.map((field: any) => (
-                                        <Option key={field.name} value={field.name}>
-                                            {field.alias || field.name}
-                                        </Option>
-                                    ))}
-                                </Select>
-                            )}
-                        </div>
-                    </SettingRow>
-
-                    {/* Regular field mappings for other fields */}
-                    {Object.keys(selectedFields).filter(key => key !== 'name' && key !== 'nameCustomText' && key !== 'useCustomName').map(labelField => (
-                        <SettingRow key={`physical-${labelField}`}>
-                            <Label>
-                                {labelField.charAt(0).toUpperCase() + labelField.slice(1)}:
-                            </Label>
-                            <Select
-                                placeholder={`Select field for ${labelField}`}
-                                value={selectedFields[labelField]}
-                                onChange={(evt) => this.onPhysicalFieldMapping(labelField, evt.target.value)}
-                            >
-                                <Option value="">-- Select Field --</Option>
-                                {this.state.availableFields.map((field: any) => (
-                                    <Option key={field.name} value={field.name}>
-                                        {field.alias || field.name}
-                                    </Option>
-                                ))}
-                            </Select>
-                        </SettingRow>
-                    ))}
+                    {ADDRESS_FIELDS.map(field => {
+                        const inputId = this.props.id + '-' + addressType + '-' + field + '-custom'
+                        return (
+                            <SettingRow key={addressType + '-' + field}>
+                                <Label>{labels[field]}:</Label>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={usesCustomAddressText(fields, field)}
+                                            onChange={evt => this.onCustomFieldMapping(addressType, field, 'useCustomText', evt.target.checked)}
+                                            id={inputId}
+                                        />
+                                        <label htmlFor={inputId} style={{ fontSize: '12px' }}>Use custom text instead of field</label>
+                                    </div>
+                                    {usesCustomAddressText(fields, field) ? (
+                                        <TextInput
+                                            placeholder={'Enter custom text for ' + labels[field].toLowerCase()}
+                                            aria-label={labels[field] + ' custom text'}
+                                            value={getCustomAddressText(fields, field)}
+                                            onChange={evt => this.onCustomFieldMapping(addressType, field, 'customText', evt.target.value)}
+                                            style={{ maxWidth: '100%', boxSizing: 'border-box' }}
+                                        />
+                                    ) : (
+                                        <Select
+                                            placeholder={'Select field for ' + labels[field].toLowerCase()}
+                                            aria-label={labels[field] + ' field'}
+                                            value={fields[field] || ''}
+                                            onChange={evt => onFieldMapping(field, evt.target.value)}
+                                        >
+                                            <Option value="">-- Select Field --</Option>
+                                            {availableFields.map((available: any) => (
+                                                <Option key={available.name} value={available.name}>{available.alias || available.name}</Option>
+                                            ))}
+                                        </Select>
+                                    )}
+                                </div>
+                            </SettingRow>
+                        )
+                    })}
                 </div>
             </div>
         )
     }
 
-    // Helper function to render owner address field mapping section
-    renderOwnerFieldMappingSection = () => {
-        const { ownerFields = { name: '', nameCustomText: '', useCustomName: false, address1: '', address2: '', city: '', state: '', zip: '' } } = this.state.config
+    renderPhysicalFieldMappingSection = () => this.renderFieldMappingSection('physical')
 
-        return (
-            <div style={{ marginBottom: '20px', padding: '15px', border: '1px solid #28a745', borderRadius: '5px' }}>
-                <div style={{ marginBottom: '10px', fontWeight: 'bold', color: '#28a745', fontSize: '14px' }}>
-                    🏠 Owner Address Fields
-                </div>
-                <div style={{ fontSize: '12px', color: '#6c757d', marginBottom: '15px' }}>
-                    Configure how property owner addresses are extracted from your data layer.
-                </div>
-                <div className="field-mapping">
-                    {/* Special handling for name field with custom text option */}
-                    <SettingRow>
-                        <Label>Name:</Label>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <input
-                                    type="checkbox"
-                                    checked={ownerFields.useCustomName || false}
-                                    onChange={(e) => this.onOwnerFieldMapping('useCustomName', e.target.checked)}
-                                    id="owner-useCustomName"
-                                />
-                                <label htmlFor="owner-useCustomName" style={{ fontSize: '12px' }}>
-                                    Use custom text instead of field
-                                </label>
-                            </div>
-
-                            {ownerFields.useCustomName ? (
-                                <TextInput
-                                    placeholder="Enter custom text (e.g., Property Owner)"
-                                    value={ownerFields.nameCustomText || ''}
-                                    onChange={(evt) => this.onOwnerFieldMapping('nameCustomText', evt.target.value)}
-                                    style={{ maxWidth: '100%', boxSizing: 'border-box' }}
-                                />
-                            ) : (
-                                <Select
-                                    placeholder="Select field for owner name"
-                                    value={ownerFields.name || ''}
-                                    onChange={(evt) => this.onOwnerFieldMapping('name', evt.target.value)}
-                                >
-                                    <Option value="">-- Select Field --</Option>
-                                    {this.state.ownerAvailableFields.map((field: any) => (
-                                        <Option key={field.name} value={field.name}>
-                                            {field.alias || field.name}
-                                        </Option>
-                                    ))}
-                                </Select>
-                            )}
-                        </div>
-                    </SettingRow>
-
-                    {/* Regular field mappings for other owner fields */}
-                    {Object.keys(ownerFields).filter(key => key !== 'name' && key !== 'nameCustomText' && key !== 'useCustomName').map(labelField => (
-                        <SettingRow key={`owner-${labelField}`}>
-                            <Label>
-                                {labelField.charAt(0).toUpperCase() + labelField.slice(1)}:
-                            </Label>
-                            <Select
-                                placeholder={`Select field for ${labelField}`}
-                                value={ownerFields[labelField] || ''}
-                                onChange={(evt) => this.onOwnerFieldMapping(labelField, evt.target.value)}
-                            >
-                                <Option value="">-- Select Field --</Option>
-                                {this.state.ownerAvailableFields.map((field: any) => (
-                                    <Option key={field.name} value={field.name}>
-                                        {field.alias || field.name}
-                                    </Option>
-                                ))}
-                            </Select>
-                        </SettingRow>
-                    ))}
-                </div>
-            </div>
-        )
-    }
+    renderOwnerFieldMappingSection = () => this.renderFieldMappingSection('owner')
 
     render() {
         const { config, availableLayers, availableFields, ownerAvailableFields, isLoadingLayers, layerLoadError } = this.state

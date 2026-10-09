@@ -27,6 +27,19 @@ class SketchViewModel {
   cancel() { this.cancelled = true }
 }
 const bufferCalls = []
+const pdfText = []
+let csvBlob
+class PDF {
+  addPage() {}
+  setFontSize() {}
+  getStringUnitWidth(text) { return text.length / 2 }
+  text(value) { pdfText.push(value) }
+  save() {}
+}
+const documentStub = {
+  createElement: () => ({ style: {}, setAttribute() {}, click() {} }),
+  body: { appendChild() {}, removeChild() {} }
+}
 const geometryEngine = {
   buffer: (...args) => { bufferCalls.push(args); return { type: 'polygon', buffered: args[0] } },
   geodesicBuffer: (...args) => { bufferCalls.push(args); return [{ type: 'polygon', buffered: args[0] }] }
@@ -34,12 +47,13 @@ const geometryEngine = {
 const stubs = {
   'jimu-core': { React: { PureComponent: Component, createElement: jsx }, jsx, css: () => '', WidgetState: {} },
   'jimu-arcgis': { JimuMapViewComponent: 'Map', MapViewManager: {} },
-  'jimu-ui': { Button: 'Button', Alert: 'Alert', Switch: 'Switch', Label: 'Label' },
+  'jimu-ui': { Button: 'Button', Alert: 'Alert', Switch: 'Switch', Label: 'Label', TextInput: 'TextInput', Select: 'Select' },
   'jimu-ui/advanced/setting-components': { SettingSection: 'SettingSection', SettingRow: 'SettingRow' },
   'esri/Graphic': { default: Graphic },
   'esri/layers/GraphicsLayer': { default: GraphicsLayer },
   'esri/widgets/Sketch/SketchViewModel': { default: SketchViewModel },
-  'esri/geometry/geometryEngine': geometryEngine
+  'esri/geometry/geometryEngine': geometryEngine,
+  'jspdf': { default: PDF }
 }
 const cache = new Map()
 function load(relative) {
@@ -59,11 +73,15 @@ function load(relative) {
     if (name.endsWith('.svg')) return name
     return {}
   }
-  vm.runInNewContext(result.outputText, { exports, require: requireStub, console, setTimeout, clearTimeout }, { filename })
+  vm.runInNewContext(result.outputText, {
+    exports, require: requireStub, console, setTimeout, clearTimeout, Blob,
+    document: documentStub,
+    URL: { createObjectURL: blob => { csvBlob = blob; return 'blob:test' }, revokeObjectURL() {} }
+  }, { filename })
   cache.set(filename, exports)
   return exports
 }
-const { getSelectionMode, getSelectionModeUpdates } = load('src/config.ts')
+const { getSelectionMode, getSelectionModeUpdates, ADDRESS_FIELDS, getAddressValue } = load('src/config.ts')
 const Widget = load('src/runtime/widget.tsx').default
 const Setting = load('src/setting/setting.tsx').default
 const modes = ['features', 'drawing', 'attributes']
@@ -210,6 +228,47 @@ async function main() {
   assert.equal(widget.state.bufferDistance, 50)
   await widget.sketchVM.handlers.create({ state: 'complete', graphic: { geometry: { type: 'polygon' } } })
   assert.equal(queries.length, 0)
-  console.log('Selection regression checks passed: builder exclusivity, tool visibility, direct spatial queries, buffers, highlights, errors, cancellation, and mode changes.')
+
+  // Every physical and owner address component supports independent custom text.
+  for (const addressType of ['physical', 'owner']) {
+    const configKey = addressType === 'physical' ? 'selectedFields' : 'ownerFields'
+    for (const field of ADDRESS_FIELDS) {
+      setting[ addressType === 'physical' ? 'onPhysicalFieldMapping' : 'onOwnerFieldMapping' ](field, 'SOURCE_' + field)
+      setting.onCustomFieldMapping(addressType, field, 'useCustomText', true)
+      setting.onCustomFieldMapping(addressType, field, 'customText', 'Custom ' + field)
+      const mappings = setting.state.config[configKey]
+      assert.equal(getAddressValue({ ['SOURCE_' + field]: 'Layer text' }, mappings, field), 'Custom ' + field)
+      const rendered = nodes(setting.renderFieldMappingSection(addressType))
+      assert.equal(rendered.filter(node => node.type === 'input' && node.props.type === 'checkbox').length, 8)
+      assert.ok(rendered.some(node => node.type === 'TextInput' && node.props.value === 'Custom ' + field))
+      setting.onCustomFieldMapping(addressType, field, 'useCustomText', false)
+      assert.equal(getAddressValue({ ['SOURCE_' + field]: 'Layer text' }, setting.state.config[configKey], field), 'Layer text')
+      assert.equal(setting.state.config[configKey].customText[field], 'Custom ' + field)
+    }
+  }
+  assert.equal(getAddressValue({ NAME: 'Layer name' }, { name: 'NAME', useCustomName: true, nameCustomText: 'Current Resident' }, 'name'), 'Current Resident')
+  assert.equal(getAddressValue({ ZIP: 0 }, { zip: 'ZIP' }, 'zip'), '0')
+  assert.equal(getAddressValue({ CITY: 'Layer city' }, { city: 'CITY', useCustomText: { city: true }, customText: { city: '' } }, 'city'), '')
+
+  const customMappings = {
+    useCustomText: Object.fromEntries(ADDRESS_FIELDS.map(field => [field, true])),
+    customText: { name: 'Resident', address1: '123 Main', address2: 'Unit 2', city: 'Austin', state: 'TX', zip: '78701', country: 'USA', company: 'Example Co' }
+  }
+  const exportWidget = (await makeWidget('features')).widget
+  const formatted = Array.from(exportWidget.formatAddressLines({}, customMappings))
+  assert.deepEqual(formatted, ['Resident', 'Example Co', '123 Main', 'Unit 2', 'Austin, TX 78701', 'USA'])
+  await exportWidget.generatePDF([{ attributes: {} }], customMappings)
+  assert.deepEqual(pdfText, formatted)
+  assert.equal(exportWidget.state.userMessage.type, 'success')
+  exportWidget.generateCSV([{ attributes: {} }], customMappings)
+  const csv = await csvBlob.text()
+  assert.ok(csv.includes('"Resident","123 Main","Unit 2","Austin","TX","78701","USA","Example Co"'))
+  // A custom value only in Address2 prevents blank filtering, and differing Address2 values stay distinct.
+  const secondaryOnly = { address2: 'UNIT', useCustomText: { address2: true }, customText: { address2: 'Suite "B"' } }
+  exportWidget.generateCSV([{ attributes: {} }], secondaryOnly)
+  assert.ok((await csvBlob.text()).includes('"Suite ""B"""'))
+  exportWidget.generateCSV([{ attributes: { UNIT: 'A' } }, { attributes: { UNIT: 'B' } }], { address2: 'UNIT' })
+  assert.equal((await csvBlob.text()).split('\n').length, 3)
+  console.log('Regression checks passed: selection modes and queries, plus all address custom-text controls, legacy names, PDF/CSV output, blank filtering, and deduplication.')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })
