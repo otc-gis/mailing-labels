@@ -81,7 +81,7 @@ function load(relative) {
   cache.set(filename, exports)
   return exports
 }
-const { getSelectionMode, getSelectionModeUpdates, ADDRESS_FIELDS, getAddressValue } = load('src/config.ts')
+const { getSelectionMode, getSelectionModeUpdates, ADDRESS_FIELDS, getAddressValue, getEmptyRecordFields, hasEmptyRecordFieldData } = load('src/config.ts')
 const Widget = load('src/runtime/widget.tsx').default
 const Setting = load('src/setting/setting.tsx').default
 const modes = ['features', 'drawing', 'attributes']
@@ -239,7 +239,7 @@ async function main() {
       const mappings = setting.state.config[configKey]
       assert.equal(getAddressValue({ ['SOURCE_' + field]: 'Layer text' }, mappings, field), 'Custom ' + field)
       const rendered = nodes(setting.renderFieldMappingSection(addressType))
-      assert.equal(rendered.filter(node => node.type === 'input' && node.props.type === 'checkbox').length, 8)
+      assert.equal(rendered.filter(node => node.type === 'input' && node.props.id?.endsWith('-custom')).length, 8)
       assert.ok(rendered.some(node => node.type === 'TextInput' && node.props.value === 'Custom ' + field))
       setting.onCustomFieldMapping(addressType, field, 'useCustomText', false)
       assert.equal(getAddressValue({ ['SOURCE_' + field]: 'Layer text' }, setting.state.config[configKey], field), 'Layer text')
@@ -255,6 +255,7 @@ async function main() {
     customText: { name: 'Resident', address1: '123 Main', address2: 'Unit 2', city: 'Austin', state: 'TX', zip: '78701', country: 'USA', company: 'Example Co' }
   }
   const exportWidget = (await makeWidget('features')).widget
+  exportWidget.state.filterBlankRecords = false
   const formatted = Array.from(exportWidget.formatAddressLines({}, customMappings))
   assert.deepEqual(formatted, ['Resident', 'Example Co', '123 Main', 'Unit 2', 'Austin, TX 78701', 'USA'])
   await exportWidget.generatePDF([{ attributes: {} }], customMappings)
@@ -263,12 +264,75 @@ async function main() {
   exportWidget.generateCSV([{ attributes: {} }], customMappings)
   const csv = await csvBlob.text()
   assert.ok(csv.includes('"Resident","123 Main","Unit 2","Austin","TX","78701","USA","Example Co"'))
-  // A custom value only in Address2 prevents blank filtering, and differing Address2 values stay distinct.
+  // Custom text still exports when Remove empty records is turned off.
   const secondaryOnly = { address2: 'UNIT', useCustomText: { address2: true }, customText: { address2: 'Suite "B"' } }
   exportWidget.generateCSV([{ attributes: {} }], secondaryOnly)
   assert.ok((await csvBlob.text()).includes('"Suite ""B"""'))
+  exportWidget.state.filterBlankRecords = true
   exportWidget.generateCSV([{ attributes: { UNIT: 'A' } }, { attributes: { UNIT: 'B' } }], { address2: 'UNIT' })
   assert.equal((await csvBlob.text()).split('\n').length, 3)
+  // Blank-record checks default to mapped non-custom fields and can be narrowed independently.
+  const defaultMappings = { name: 'NAME', address1: 'ADDRESS', city: 'CITY', useCustomText: { city: true }, customText: { city: 'Fixed City' } }
+  assert.deepEqual(Array.from(getEmptyRecordFields(defaultMappings)), ['name', 'address1'])
+  assert.equal(hasEmptyRecordFieldData({ NAME: 'Owner only' }, defaultMappings), true)
+  assert.equal(hasEmptyRecordFieldData({ NAME: 'Owner only', CITY: 'Hidden mapped city' }, { ...defaultMappings, emptyRecordFields: ['address1'] }), false)
+  assert.equal(hasEmptyRecordFieldData({ NAME: '  ', ADDRESS: null, OBJECTID: 1 }, defaultMappings), false)
+  assert.equal(hasEmptyRecordFieldData({ ZIP: 0 }, { zip: 'ZIP' }), true)
+  assert.equal(hasEmptyRecordFieldData({}, { useCustomName: true, nameCustomText: 'Resident' }), false)
+  assert.equal(hasEmptyRecordFieldData({}, customMappings), false)
+  assert.equal(hasEmptyRecordFieldData({ NAME: 'Owner' }, { name: 'NAME', emptyRecordFields: [] }), false)
+
+  const emptySetting = new Setting({ id: 'empty-settings', config: { selectedFields: defaultMappings, ownerFields: { name: 'OWNER', address1: 'OWNER_ADDRESS' } }, onSettingChange() {} })
+  for (const type of ['physical', 'owner']) {
+    const key = type === 'physical' ? 'selectedFields' : 'ownerFields'
+    emptySetting.onEmptyRecordFieldToggle(type, 'name', false)
+    assert.deepEqual(Array.from(emptySetting.state.config[key].emptyRecordFields), ['address1'])
+    const controls = nodes(emptySetting.renderFieldMappingSection(type)).filter(n => n.type === 'input' && n.props.id?.endsWith('-empty-check'))
+    assert.equal(controls.length, 8)
+    assert.equal(controls.find(n => n.props.id.includes('-name-')).props.checked, false)
+    assert.equal(controls.find(n => n.props.id.includes('-address1-')).props.checked, true)
+    assert.equal(controls.find(n => n.props.id.includes('-city-')).props.disabled, true)
+  }
+  emptySetting.resetEmptyRecordFields('physical')
+  assert.deepEqual(Array.from(getEmptyRecordFields(emptySetting.state.config.selectedFields)), ['name', 'address1'])
+  assert.deepEqual(Array.from(emptySetting.state.config.ownerFields.emptyRecordFields), ['address1'])
+  emptySetting.onCustomFieldMapping('owner', 'address1', 'useCustomText', true)
+  assert.deepEqual(Array.from(getEmptyRecordFields(emptySetting.state.config.ownerFields)), [])
+  emptySetting.onCustomFieldMapping('owner', 'address1', 'useCustomText', false)
+  assert.deepEqual(Array.from(getEmptyRecordFields(emptySetting.state.config.ownerFields)), ['address1'])
+
+  // Exercise both actual exports using each address type's mappings.
+  for (const type of ['physical', 'owner']) {
+    const mapping = type === 'physical'
+      ? { ...defaultMappings, emptyRecordFields: ['address1'] }
+      : { name: 'OWNER', address1: 'OWNER_ADDRESS', emptyRecordFields: ['address1'], useCustomText: { country: true }, customText: { country: 'USA' } }
+    const records = [
+      { attributes: { NAME: 'Name without address', OWNER: 'Owner without address' } },
+      { attributes: { NAME: 'Blank street', OWNER: 'Blank street', ADDRESS: '  ', OWNER_ADDRESS: null } },
+      { attributes: { NAME: 'Addressed resident', OWNER: 'Addressed owner', ADDRESS: '123 Main', OWNER_ADDRESS: '456 Oak' } }
+    ]
+    exportWidget.state.labelType = type
+    exportWidget.generateCSV(records, mapping)
+    const filteredCSV = await csvBlob.text()
+    assert.equal(filteredCSV.split('\n').length, 2)
+    assert.ok(!filteredCSV.includes('without address'))
+    assert.ok(filteredCSV.includes(type === 'physical' ? '123 Main' : '456 Oak'))
+    assert.ok(filteredCSV.includes(type === 'physical' ? 'Fixed City' : 'USA'))
+    const beforePDF = pdfText.length
+    await exportWidget.generatePDF(records, mapping)
+    const output = pdfText.slice(beforePDF)
+    assert.ok(!output.some(line => line.includes('without address')))
+    assert.ok(output.includes(type === 'physical' ? '123 Main' : '456 Oak'))
+    assert.ok(exportWidget.state.userMessage.text.includes('1 labels'))
+  }
+  // All-custom mappings remain empty under the default check, for both export formats.
+  exportWidget.generateCSV([{ attributes: {} }], customMappings)
+  assert.equal((await csvBlob.text()).split('\n').length, 1)
+  const beforeCustomPDF = pdfText.length
+  await exportWidget.generatePDF([{ attributes: {} }], customMappings)
+  assert.equal(pdfText.length, beforeCustomPDF)
+  assert.ok(exportWidget.state.userMessage.text.includes('0 labels'))
+
   // Selecting-layer attribute queries must return geometry and query parcels spatially.
   const { widget: lakeWidget, queries: parcelQueries } = await makeWidget('features', { distance: 100 })
   const lakeQueries = []
@@ -439,6 +503,6 @@ async function main() {
     assert.deepEqual(Array.from(searchWidget.state.attributeOptions), ['New value'])
     assert.equal(searchWidget.state.attributeOptionsLoading, false)
   }
-  console.log('Regression checks passed: selection modes, selecting-layer attribute queries and buffers, settings isolation, paged server-side value search, stale response handling, export guards, and address output.')
+  console.log('Regression checks passed: selection modes, selecting-layer attribute queries and buffers, settings isolation, paged server-side value search, stale response handling, export guards, and configurable empty-record checks for physical/owner CSV/PDF output.')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

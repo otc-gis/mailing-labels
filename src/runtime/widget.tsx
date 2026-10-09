@@ -7,7 +7,7 @@ import { TrashOutlined } from 'jimu-icons/outlined/editor/trash'
 import { ClearOutlined } from 'jimu-icons/outlined/editor/clear'
 
 // Import config types - simplified, no complex owner address config
-import { Config, LabelFormat, FieldMappings, getSelectionMode, ADDRESS_FIELDS, getAddressValue } from '../config'
+import { Config, LabelFormat, FieldMappings, getSelectionMode, ADDRESS_FIELDS, getAddressValue, hasEmptyRecordFieldData } from '../config'
 
 // Import ArcGIS modules - simplified to avoid conflicts
 import Graphic from 'esri/Graphic'
@@ -2408,7 +2408,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 const beforeBlankFilter = validFeatures.length;
                 validFeatures = validFeatures.filter(feature => {
                     const attrs = feature.attributes;
-                    return ADDRESS_FIELDS.some(field => getAddressValue(attrs, selectedFields, field).trim());
+                    return hasEmptyRecordFieldData(attrs, selectedFields);
                 });
                 blankCount = beforeBlankFilter - validFeatures.length;
             }
@@ -2510,7 +2510,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             const beforeBlankFilter = validFeatures.length;
             validFeatures = validFeatures.filter(feature => {
                 const attrs = feature.attributes;
-                return ADDRESS_FIELDS.some(field => getAddressValue(attrs, selectedFields, field).trim());
+                return hasEmptyRecordFieldData(attrs, selectedFields);
             });
             blankCount = beforeBlankFilter - validFeatures.length;
         }

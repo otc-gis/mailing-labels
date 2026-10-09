@@ -3,7 +3,7 @@ import { MapWidgetSelector, SettingSection, SettingRow } from 'jimu-ui/advanced/
 import { TextInput, Label, Switch, Select, Option, NumericInput, Button } from 'jimu-ui'
 import { React, Immutable, DataSourceManager, getAppStore } from 'jimu-core'
 import { MapViewManager } from 'jimu-arcgis'
-import { getSelectionMode, getSelectionModeUpdates, ADDRESS_FIELDS, AddressField, FieldMappings, usesCustomAddressText, getCustomAddressText } from '../config'
+import { getSelectionMode, getSelectionModeUpdates, ADDRESS_FIELDS, AddressField, FieldMappings, usesCustomAddressText, getCustomAddressText, getEmptyRecordFields } from '../config'
 
 interface Config {
     widgetTitle?: string // Custom title for the widget header
@@ -625,9 +625,25 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
         })
     }
 
+    onEmptyRecordFieldToggle = (addressType: 'physical' | 'owner', field: AddressField, checked: boolean) => {
+        const key = addressType === 'physical' ? 'selectedFields' : 'ownerFields'
+        const fields = this.state.config[key] || {}
+        const current = getEmptyRecordFields(fields)
+        const selected = checked ? Array.from(new Set([...current, field])) : current.filter(value => value !== field)
+        this.updateConfig({ [key]: { ...fields, emptyRecordFields: selected } })
+    }
+
+    resetEmptyRecordFields = (addressType: 'physical' | 'owner') => {
+        const key = addressType === 'physical' ? 'selectedFields' : 'ownerFields'
+        const fields = { ...this.state.config[key] }
+        delete fields.emptyRecordFields
+        this.updateConfig({ [key]: fields })
+    }
+
     renderFieldMappingSection = (addressType: 'physical' | 'owner') => {
         const physical = addressType === 'physical'
         const fields = (physical ? this.state.config.selectedFields : this.state.config.ownerFields) || {}
+        const emptyRecordFields = getEmptyRecordFields(fields)
         const availableFields = physical ? this.state.availableFields : this.state.ownerAvailableFields
         const onFieldMapping = physical ? this.onPhysicalFieldMapping : this.onOwnerFieldMapping
         const labels: Record<AddressField, string> = {
@@ -683,6 +699,33 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                             </SettingRow>
                         )
                     })}
+                </div>
+                <div style={{ marginTop: '16px', borderTop: '1px solid #dee2e6', paddingTop: '12px' }}>
+                    <Label>Fields to check for empty records</Label>
+                    <p style={{ fontSize: '12px', marginBottom: '8px' }}>
+                        When Remove empty records is enabled, a record is removed if every checked field is empty.
+                        By default, all mapped fields except custom text fields are checked.
+                        Check only Address line 1 to remove records without a street address, even if they have a name.
+                    </p>
+                    {ADDRESS_FIELDS.map(field => {
+                        const eligible = !!fields[field] && !usesCustomAddressText(fields, field)
+                        const id = this.props.id + '-' + addressType + '-' + field + '-empty-check'
+                        return (
+                            <div key={id} style={{ marginBottom: '6px' }}>
+                                <input type="checkbox" id={id} aria-label={labels[field] + ' empty-record check'}
+                                    checked={emptyRecordFields.indexOf(field) !== -1} disabled={!eligible}
+                                    onChange={evt => this.onEmptyRecordFieldToggle(addressType, field, evt.target.checked)} />
+                                <label htmlFor={id} style={{ marginLeft: '8px', fontSize: '12px' }}>
+                                    {labels[field]}{usesCustomAddressText(fields, field) ? ' (custom text excluded)' : !fields[field] ? ' (no field mapped)' : ''}
+                                </label>
+                            </div>
+                        )
+                    })}
+                    {!emptyRecordFields.length && <p style={{ fontSize: '12px' }}>
+                        No fields are checked. All records will be treated as empty when Remove empty records is enabled.
+                    </p>}
+                    <Button size="sm" onClick={() => this.resetEmptyRecordFields(addressType)}
+                        disabled={fields.emptyRecordFields === undefined}>Use default fields</Button>
                 </div>
             </div>
         )

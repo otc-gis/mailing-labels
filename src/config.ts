@@ -106,6 +106,8 @@ export const ADDRESS_FIELDS = ['name', 'address1', 'address2', 'city', 'state', 
 export type AddressField = typeof ADDRESS_FIELDS[number]
 
 export interface FieldMappings {
+    /** Address components used to identify blank records; omitted uses all mapped non-custom components. */
+    emptyRecordFields?: AddressField[]
     /** Custom text and toggles for individual address components */
     customText?: Partial<Record<AddressField, string>>
     useCustomText?: Partial<Record<AddressField, boolean>>
@@ -152,6 +154,18 @@ export const getAddressValue = (attributes: Record<string, any>, fields: FieldMa
     const sourceField = fields[field]
     return sourceField ? String(attributes?.[sourceField] ?? '') : ''
 }
+
+/** Only mapped layer fields participate; custom text never counts as record data. */
+export const getEmptyRecordFields = (fields: FieldMappings = {}): AddressField[] => {
+    const configured = fields.emptyRecordFields
+    const selected: AddressField[] | undefined = configured === undefined ? undefined
+        : Array.isArray(configured) ? configured : (configured as any)?.asMutable?.() || []
+    return ADDRESS_FIELDS.filter(field => !!fields[field] && !usesCustomAddressText(fields, field) &&
+        (selected === undefined || selected.indexOf(field) !== -1))
+}
+
+export const hasEmptyRecordFieldData = (attributes: Record<string, any>, fields: FieldMappings = {}): boolean =>
+    getEmptyRecordFields(fields).some(field => String(attributes?.[fields[field]] ?? '').trim().length > 0)
 
 /**
  * Label format specifications
