@@ -259,10 +259,31 @@ async function main() {
   const selected = panel => panel.querySelector('input:checked')?.value
   assert.equal(selected(firstRadio.panel), 'physical')
   assert.equal(selected(secondRadio.panel), 'physical')
+  const retainedGeometry = { type: 'polygon' }
+  const retainedFeatures = [{ attributes: { OBJECTID: 123 } }]
+  const retainedHighlight = { remove() { throw new Error('Label type switch removed highlight') } }
+  Object.assign(firstRadio.instance.state, {
+    selectedGeometries: [retainedGeometry], selectedFeatureCount: 1,
+    selectedFeatureIds: new Set(['selection-123']), selectedAttributeValues: ['Lake'],
+    selectedFeatures: retainedFeatures, highlightHandles: [retainedHighlight]
+  })
   firstRadio.panel.querySelector('input[value="owner"]').click()
   assert.equal(firstRadio.instance.state.labelType, 'owner')
   assert.equal(selected(firstRadio.panel), 'owner')
   assert.equal(selected(secondRadio.panel), 'physical')
+  assert.equal(firstRadio.instance.state.selectedGeometries[0], retainedGeometry)
+  assert.equal(firstRadio.instance.state.selectedFeatureCount, 1)
+  assert.equal(firstRadio.instance.state.selectedFeatureIds.has('selection-123'), true)
+  assert.deepEqual(Array.from(firstRadio.instance.state.selectedAttributeValues), ['Lake'])
+  assert.equal(firstRadio.instance.state.selectedFeatures, retainedFeatures)
+  assert.equal(firstRadio.instance.state.highlightHandles[0], retainedHighlight)
+  assert.ok(!firstRadio.instance.state.userMessage.text.includes('cleared'))
+  // Explicit Clear Selection still removes the retained selection.
+  retainedHighlight.remove = () => {}
+  firstRadio.instance.clearSelection()
+  assert.equal(firstRadio.instance.state.selectedGeometries.length, 0)
+  assert.equal(firstRadio.instance.state.selectedAttributeValues.length, 0)
+  assert.equal(firstRadio.instance.state.selectedFeatureCount, 0)
   firstRadio.instance.handleWidgetClose()
   firstRadio.panel.hidden = true
   secondRadio.panel.querySelector('input[value="owner"]').click()

@@ -2043,19 +2043,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     onLabelTypeChange = (newLabelType: 'physical' | 'owner') => {
-        //console.log('Label type changing from', this.state.labelType, 'to', newLabelType);
-
-        // Clear any existing selection when switching address types
-        if (this.state.selectedGeometries.length > 0 || this.state.isDrawing) {
-            //console.log('Clearing existing selection due to address type change');
-            this.clearSelection();
-        }
-
-        // Update the label type
         this.setState({ labelType: newLabelType });
-
-        // Show a brief message to indicate the switch and clearing
-        this.showMessage('info', `Switched to ${newLabelType === 'owner' ? 'Owner Address' : 'Physical Mailing Address'}. Previous selection cleared.`);
+        this.showMessage('info', `Switched to ${newLabelType === 'owner' ? 'Owner Address' : 'Physical Mailing Address'}.`);
     }
 
     getCurrentActiveLayer = () => {
