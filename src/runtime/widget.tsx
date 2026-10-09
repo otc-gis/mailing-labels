@@ -2746,31 +2746,6 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 )
             ),
 
-            jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
-                jsx('div', { style: { fontWeight: '600', marginBottom: '4px', color: '#495057' } }, 'Label Format & Font'),
-                jsx('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-                    jsx('select', {
-                        value: this.state.labelFormat,
-                        onChange: e => this.setState({ labelFormat: e.target.value as LabelFormat }),
-                        style: { flex: 1, padding: '6px', fontSize: '12px', borderRadius: '4px' }
-                    }, labelFormatOptions.map(o => jsx('option', { key: o.value, value: o.value }, o.label))),
-                    jsx('select', {
-                        value: this.state.fontSize.toString(),
-                        onChange: e => this.setState({ fontSize: parseInt(e.target.value) }),
-                        style: { width: '80px', padding: '6px', fontSize: '12px', borderRadius: '4px' }
-                    }, [8, 9, 10, 11, 12, 14, 16].map(size => jsx('option', { key: size, value: size.toString() }, `${size}pt`)))
-                )
-            ),
-
-            // Layer info section - show selection layer and data layer
-            selectionMode === 'features' && (this.state.selectionLayer || currentLayer) && jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#e7f3ff', borderRadius: '4px', border: '1px solid #b8daff' } },
-                jsx('div', { style: { fontWeight: '600', marginBottom: '4px', color: '#004085', fontSize: '12px' } }, 'Layer Configuration'),
-                jsx('div', { style: { fontSize: '11px', color: '#004085' } },
-                    jsx('div', null, `Select features from: ${this.state.selectionLayer?.title || 'Not configured'}`),
-                    jsx('div', null, `Query data from: ${currentLayer?.title || 'Not configured'}`)
-                )
-            ),
-
             enableGeometrySelection && currentLayer && jsx('div', { style: { marginBottom: '16px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
                 jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, selectionMode === 'drawing' ? 'Select by drawing' : 'Select by features'),
                 selectionMode === 'drawing' && jsx('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' } },
@@ -2865,6 +2840,22 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                             !this.state.attributeOptionsLoading && !this.state.attributeOptionsError && this.state.attributeOptionsHasMore && this.state.attributeOptions.length > 0 && jsx(Button, { size: 'sm', onClick: () => this.loadAttributeOptions() }, 'Load more')
                         )
                     )
+            ),
+
+            jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
+                jsx('div', { style: { fontWeight: '600', marginBottom: '4px', color: '#495057' } }, 'Label Format & Font'),
+                jsx('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+                    jsx('select', {
+                        value: this.state.labelFormat,
+                        onChange: e => this.setState({ labelFormat: e.target.value as LabelFormat }),
+                        style: { flex: 1, padding: '6px', fontSize: '12px', borderRadius: '4px' }
+                    }, labelFormatOptions.map(o => jsx('option', { key: o.value, value: o.value }, o.label))),
+                    jsx('select', {
+                        value: this.state.fontSize.toString(),
+                        onChange: e => this.setState({ fontSize: parseInt(e.target.value) }),
+                        style: { width: '80px', padding: '6px', fontSize: '12px', borderRadius: '4px' }
+                    }, [8, 9, 10, 11, 12, 14, 16].map(size => jsx('option', { key: size, value: size.toString() }, `${size}pt`)))
+                )
             ),
 
             // Export Options
