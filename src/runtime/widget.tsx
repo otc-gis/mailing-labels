@@ -2718,7 +2718,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
                         jsx('input', {
                             type: 'radio',
-                            name: 'labelType',
+                            name: `labelType-${this.props.id}`,
                             value: 'owner',
                             checked: this.state.labelType === 'owner',
                             onChange: (e) => {
@@ -2732,7 +2732,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     jsx('label', { style: { display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
                         jsx('input', {
                             type: 'radio',
-                            name: 'labelType',
+                            name: `labelType-${this.props.id}`,
                             value: 'physical',
                             checked: this.state.labelType === 'physical',
                             onChange: (e) => {
@@ -2935,7 +2935,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 )
             ),
 
-            this.state.userMessage.type && jsx(Alert, { type: this.state.userMessage.type, style: { position: 'fixed', top: '16px', right: '16px', zIndex: 9999 } }, this.state.userMessage.text),
+            this.state.userMessage.type && jsx(Alert, { type: this.state.userMessage.type, style: { position: 'fixed', top: '16px', right: '16px', zIndex: 9999, pointerEvents: 'none' } }, this.state.userMessage.text),
 
             this.state.showConfirmDialog.show && jsx('div', { style: { padding: '8px', background: '#f9f9f9', border: '1px solid #dee2e6', borderRadius: '4px' } },
                 jsx('div', { style: { marginBottom: '8px', fontWeight: '600' } }, this.state.showConfirmDialog.message),

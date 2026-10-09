@@ -229,6 +229,54 @@ async function main() {
   await widget.sketchVM.handlers.create({ state: 'complete', graphic: { geometry: { type: 'polygon' } } })
   assert.equal(queries.length, 0)
 
+  // Native radio grouping must stay independent across mounted controller popups.
+  const { JSDOM } = require(path.resolve(__dirname, '../../../../node_modules/jsdom'))
+  const radioDOM = new JSDOM('<!doctype html><body></body>')
+  const radioInstances = []
+  for (const id of ['mailing-one', 'mailing-two']) {
+    const instance = new Widget({ id, config: { useMapWidgetIds: ['map'], enabledAddressTypes: { physical: true, owner: true } } })
+    const panel = radioDOM.window.document.createElement('div')
+    radioDOM.window.document.body.appendChild(panel)
+    const inputs = nodes(instance.render()).filter(n => n.type === 'input' && n.props.type === 'radio')
+    assert.equal(inputs.length, 2)
+    for (const node of inputs) {
+      const input = radioDOM.window.document.createElement('input')
+      input.type = 'radio'
+      input.name = node.props.name
+      input.value = node.props.value
+      panel.appendChild(input)
+      input.checked = node.props.checked
+      input.addEventListener('change', () => {
+        node.props.onChange({ target: input })
+        for (const updated of nodes(instance.render()).filter(n => n.type === 'input' && n.props.type === 'radio')) {
+          panel.querySelector('input[value="' + updated.props.value + '"]').checked = updated.props.checked
+        }
+      })
+    }
+    radioInstances.push({ instance, panel })
+  }
+  const [firstRadio, secondRadio] = radioInstances
+  const selected = panel => panel.querySelector('input:checked')?.value
+  assert.equal(selected(firstRadio.panel), 'physical')
+  assert.equal(selected(secondRadio.panel), 'physical')
+  firstRadio.panel.querySelector('input[value="owner"]').click()
+  assert.equal(firstRadio.instance.state.labelType, 'owner')
+  assert.equal(selected(firstRadio.panel), 'owner')
+  assert.equal(selected(secondRadio.panel), 'physical')
+  firstRadio.instance.handleWidgetClose()
+  firstRadio.panel.hidden = true
+  secondRadio.panel.querySelector('input[value="owner"]').click()
+  assert.equal(selected(firstRadio.panel), 'owner', 'A hidden instance retains its checked radio')
+  firstRadio.instance.handleWidgetReopen()
+  firstRadio.panel.hidden = false
+  firstRadio.panel.querySelector('input[value="physical"]').click()
+  assert.equal(firstRadio.instance.state.labelType, 'physical')
+  assert.equal(selected(firstRadio.panel), 'physical', 'Reopened instance updates with a single click')
+  assert.equal(selected(secondRadio.panel), 'owner')
+  const notice = nodes(firstRadio.instance.render()).find(n => n.type === 'Alert')
+  assert.equal(notice.props.style.pointerEvents, 'none')
+  radioDOM.window.close()
+
   // Every physical and owner address component supports independent custom text.
   for (const addressType of ['physical', 'owner']) {
     const configKey = addressType === 'physical' ? 'selectedFields' : 'ownerFields'
