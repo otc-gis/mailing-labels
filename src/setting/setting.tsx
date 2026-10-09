@@ -30,6 +30,9 @@ interface Config {
     enableAttributeSelection?: boolean
     attributeSelectionField?: string
     attributeSelectionValues?: string[]
+    selectingAttributeField?: string
+    selectingAttributeValues?: string[]
+    selectingAttributeLabel?: string
     attributeSelectionLabel?: string
 }
 
@@ -37,6 +40,7 @@ interface State {
     config: Config
     availableLayers: any[]
     availableFields: any[]
+    selectingAvailableFields: any[]
     ownerAvailableFields: any[] // Fields for owner layer
     selectedLayer: any
     ownerSelectedLayer: any // Selected owner layer
@@ -89,6 +93,7 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
             },
             availableLayers: [],
             availableFields: [],
+            selectingAvailableFields: [],
             ownerAvailableFields: [],
             selectedLayer: null,
             ownerSelectedLayer: null,
@@ -331,7 +336,7 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                 availableLayers: featureLayers,
                 isLoadingLayers: false,
                 layerLoadError: null
-            })
+            }, this.loadSelectingFields)
 
             // If we have a selected layer, load its fields
             if (this.props.config?.selectedLayerId) {
@@ -430,7 +435,9 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
         const layerId = evt.target.value
         console.log('Physical layer changed to:', layerId)
 
-        this.updateConfig({ selectedLayerId: layerId })
+        this.updateConfig(this.state.config.selectionLayerId
+            ? { selectedLayerId: layerId }
+            : { selectedLayerId: layerId, selectingAttributeField: '', selectingAttributeValues: [] }, this.loadSelectingFields)
 
         if (layerId) {
             const layer = this.state.availableLayers.find(l => l.id === layerId)
@@ -458,9 +465,24 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
         }
     }
 
+    loadSelectingFields = async () => {
+        const id = this.state.config.selectionLayerId || this.state.config.selectedLayerId
+        const layer = this.state.availableLayers.find(l => l.id === id)?.layer
+        if (!layer) { this.setState({ selectingAvailableFields: [] }); return }
+        try {
+            await layer.load?.()
+            if (id === (this.state.config.selectionLayerId || this.state.config.selectedLayerId)) {
+                this.setState({ selectingAvailableFields: layer.fields || [] })
+            }
+        } catch { this.setState({ selectingAvailableFields: [] }) }
+    }
+
+    isSelectingAttributeConfig = () => getSelectionMode(this.state.config) === 'features'
+
     onSelectionLayerChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
         const layerId = evt.target.value
-        this.updateConfig({ selectionLayerId: layerId })
+        this.updateConfig({ selectionLayerId: layerId, selectingAttributeField: '', selectingAttributeValues: [] }, this.loadSelectingFields)
+        this.setState({ uniqueValues: [], valueFilter: '', valuesError: null })
     }
 
     // Physical address field mapping
@@ -492,7 +514,8 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
     }
 
     onFeatureSelectionToggle = (event: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
-        this.updateConfig(getSelectionModeUpdates('features', checked))
+        this.updateConfig(getSelectionModeUpdates('features', checked), this.loadSelectingFields)
+        this.setState({ uniqueValues: [], valueFilter: '', valuesError: null })
     }
 
     onDrawingSelectionToggle = (event: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
@@ -501,31 +524,34 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
 
     onAttributeSelectionToggle = (event: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
         this.updateConfig(getSelectionModeUpdates('attributes', checked))
+        this.setState({ uniqueValues: [], valueFilter: '', valuesError: null })
     }
 
     // Change the field used for attribute selection. Reset any previously
     // curated values and cached unique values, since they belong to the old field.
     onAttributeFieldChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
         const field = evt.target.value
-        this.updateConfig({
-            attributeSelectionField: field,
-            attributeSelectionValues: []
-        })
+        this.updateConfig(this.isSelectingAttributeConfig()
+            ? { selectingAttributeField: field, selectingAttributeValues: [] }
+            : { attributeSelectionField: field, attributeSelectionValues: [] })
         this.setState({ uniqueValues: [], valuesError: null, valueFilter: '' })
     }
 
     // Query the physical layer for the distinct values of the configured field
     // so the admin can curate which values are exposed in the runtime widget.
     loadUniqueValues = async () => {
-        const field = this.state.config.attributeSelectionField
-        const layerWrapper = this.state.selectedLayer
+        const selecting = this.isSelectingAttributeConfig()
+        const field = selecting ? this.state.config.selectingAttributeField : this.state.config.attributeSelectionField
+        const layerWrapper = selecting
+            ? this.state.availableLayers.find(l => l.id === (this.state.config.selectionLayerId || this.state.config.selectedLayerId))
+            : this.state.selectedLayer
 
         if (!field) {
             this.setState({ valuesError: 'Select a field first.' })
             return
         }
         if (!layerWrapper?.layer) {
-            this.setState({ valuesError: 'Physical address layer is not loaded yet. Select the layer above first.' })
+            this.setState({ valuesError: 'The query layer is not loaded yet. Select the layer above first.' })
             return
         }
 
@@ -533,6 +559,7 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
 
         try {
             const layer = layerWrapper.layer
+            await layer.load?.()
             const query = layer.createQuery()
             query.where = '1=1'
             query.outFields = [field]
@@ -555,13 +582,13 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
 
     // Toggle a value in the curated allowed-values list
     onToggleAllowedValue = (value: string, checked: boolean) => {
-        const raw = this.state.config.attributeSelectionValues
+        const raw = this.isSelectingAttributeConfig() ? this.state.config.selectingAttributeValues : this.state.config.attributeSelectionValues
         const current: string[] = Array.isArray(raw) ? raw :
             (raw as any)?.asMutable ? (raw as any).asMutable() : []
         const next = checked
             ? [...current, value]
             : current.filter(v => v !== value)
-        this.updateConfig({ attributeSelectionValues: next })
+        this.updateConfig(this.isSelectingAttributeConfig() ? { selectingAttributeValues: next } : { attributeSelectionValues: next })
     }
 
     onAddressTypeToggle = (addressType: 'physical' | 'owner', enabled: boolean) => {
@@ -578,12 +605,12 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
         this.updateConfig({ defaultAddressType: evt.target.value as 'physical' | 'owner' })
     }
 
-    updateConfig = (updates: Partial<Config>) => {
+    updateConfig = (updates: Partial<Config>, onComplete?: () => void) => {
         const newConfig = {
             ...this.state.config,
             ...updates
         }
-        this.setState({ config: newConfig })
+        this.setState({ config: newConfig }, onComplete)
         this.props.onSettingChange({
             id: this.props.id,
             config: newConfig
@@ -683,9 +710,16 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
         const enableGeometrySelection = selectionMode === 'features' || selectionMode === 'drawing'
         const enableAttributeSelection = selectionMode === 'attributes'
 
+        const selectingAttributes = selectionMode === 'features'
+        const queryField = selectingAttributes ? this.state.config.selectingAttributeField || '' : attributeSelectionField
+        const queryValues = selectingAttributes ? this.state.config.selectingAttributeValues || [] : attributeSelectionValues
+        const queryLabel = selectingAttributes ? this.state.config.selectingAttributeLabel || '' : attributeSelectionLabel
+        const queryLayerId = selectingAttributes ? selectionLayerId || selectedLayerId : selectedLayerId
+        const queryFields = selectingAttributes ? this.state.selectingAvailableFields : availableFields
+
         // Handle ImmutableArray for the curated attribute values
-        const allowedValuesArray: string[] = Array.isArray(attributeSelectionValues) ? attributeSelectionValues :
-            (attributeSelectionValues as any)?.asMutable ? (attributeSelectionValues as any).asMutable() : []
+        const allowedValuesArray: string[] = Array.isArray(queryValues) ? queryValues :
+            (queryValues as any)?.asMutable ? (queryValues as any).asMutable() : []
 
         // Handle both regular array and ImmutableArray for useMapWidgetIds
         const mapWidgetIdsArray = Array.isArray(useMapWidgetIds) ? useMapWidgetIds :
@@ -1009,16 +1043,16 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                         )}
 
                         {/* 7. Select by Attribute */}
-                        {(selectedLayerId || ownerLayerId) && enableAttributeSelection && (
-                            <SettingSection title="Attribute Selection Settings">
+                        {(selectedLayerId || ownerLayerId) && (enableAttributeSelection || selectingAttributes) && (
+                            <SettingSection title={selectingAttributes ? 'Selecting Layer Attribute Settings' : 'Attribute Selection Settings'}>
                                 <div style={{ marginBottom: '15px', padding: '10px', borderRadius: '5px', border: '1px solid #dee2e6' }}>
                                     <p style={{ margin: '0', fontSize: '12px', color: '#495057' }}>
-                                        🔎 Allow users to select features by picking values from a field on the Physical Address layer (e.g. City or Township), instead of clicking the map.
+                                        {selectingAttributes ? 'Find selecting-layer features by attribute, then buffer them to select nearby address features. Map clicking remains available.' : 'Select address features directly by values from the Physical Address layer.'}
                                     </p>
                                 </div>
-                                {enableAttributeSelection && (
+                                {(enableAttributeSelection || selectingAttributes) && (
                                     <>
-                                        {!selectedLayerId && (
+                                        {!queryLayerId && (
                                             <SettingRow>
                                                 <div style={{ fontSize: '11px', color: '#cc0000' }}>
                                                     ⚠️ Configure a Physical Address Data Layer above to use attribute selection.
@@ -1026,17 +1060,17 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                             </SettingRow>
                                         )}
 
-                                        {selectedLayerId && (
+                                        {queryLayerId && (
                                             <>
                                                 <SettingRow>
                                                     <Label>Selection Field:</Label>
                                                     <Select
                                                         placeholder="Select a field..."
-                                                        value={attributeSelectionField}
+                                                        value={queryField}
                                                         onChange={this.onAttributeFieldChange}
                                                     >
                                                         <Option value="">-- Select Field --</Option>
-                                                        {availableFields.map((field: any) => (
+                                                        {queryFields.map((field: any) => (
                                                             <Option key={field.name} value={field.name}>
                                                                 {field.alias || field.name}
                                                             </Option>
@@ -1047,14 +1081,14 @@ export default class Setting extends React.PureComponent<AllWidgetSettingProps<C
                                                 <SettingRow>
                                                     <Label>Dropdown Label (optional):</Label>
                                                     <TextInput
-                                                        placeholder="e.g., Select Township"
-                                                        value={attributeSelectionLabel}
-                                                        onChange={(evt) => this.updateConfig({ attributeSelectionLabel: evt.target.value })}
+                                                        placeholder="e.g., Select Lake"
+                                                        value={queryLabel}
+                                                        onChange={(evt) => this.updateConfig(selectingAttributes ? { selectingAttributeLabel: evt.target.value } : { attributeSelectionLabel: evt.target.value })}
                                                         style={{ width: '100%' }}
                                                     />
                                                 </SettingRow>
 
-                                                {attributeSelectionField && (
+                                                {queryField && (
                                                     <>
                                                         <SettingRow>
                                                             <Button

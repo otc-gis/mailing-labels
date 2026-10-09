@@ -8,7 +8,7 @@ const widgetRoot = path.resolve(__dirname, '..')
 
 class Component {
   constructor(props) { this.props = props }
-  setState(updates) { Object.assign(this.state, updates) }
+  setState(updates, callback) { Object.assign(this.state, updates); callback?.() }
 }
 const jsx = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) })
 class Graphic { constructor(options) { Object.assign(this, options) } }
@@ -269,6 +269,176 @@ async function main() {
   assert.ok((await csvBlob.text()).includes('"Suite ""B"""'))
   exportWidget.generateCSV([{ attributes: { UNIT: 'A' } }, { attributes: { UNIT: 'B' } }], { address2: 'UNIT' })
   assert.equal((await csvBlob.text()).split('\n').length, 3)
-  console.log('Regression checks passed: selection modes and queries, plus all address custom-text controls, legacy names, PDF/CSV output, blank filtering, and deduplication.')
+  // Selecting-layer attribute queries must return geometry and query parcels spatially.
+  const { widget: lakeWidget, queries: parcelQueries } = await makeWidget('features', { distance: 100 })
+  const lakeQueries = []
+  const lakeGeometry = { type: 'polygon' }
+  const lakeLayer = {
+    id: 'lakes', objectIdField: 'OBJECTID', fields: [{ name: 'LAKE_NAME', type: 'string' }],
+    createQuery: () => ({}), queryFeatureCount: async q => { lakeQueries.push(q); return 1 },
+    queryFeatures: async q => {
+      lakeQueries.push(q)
+      return { features: [{ attributes: { OBJECTID: 9, LAKE_NAME: "O'Brien" }, ...(q.returnGeometry ? { geometry: lakeGeometry } : {}) }] }
+    }
+  }
+  lakeWidget.state.selectionLayer = lakeLayer
+  lakeWidget.props.config.selectingAttributeField = 'LAKE_NAME'
+  lakeWidget.props.config.selectingAttributeValues = ["O'Brien"]
+  lakeWidget.props.config.attributeSelectionField = 'CITY'
+  await lakeWidget.resolveAttributeOptions()
+  assert.equal(lakeQueries.length, 0, 'Configuration does not preload values')
+  await lakeWidget.loadAttributeOptions()
+  assert.deepEqual(Array.from(lakeWidget.state.attributeOptions), ["O'Brien"])
+  assert.ok(lakeQueries[0].where.includes("LAKE_NAME IN ('O''Brien')"))
+  lakeQueries.length = 0
+  assert.ok(nodes(lakeWidget.render()).some(n => n.children.includes('Find selecting features by attribute')))
+  assert.equal(lakeWidget.getAttributeWhereClause(), null)
+  await lakeWidget.selectFeaturesByAttribute(["O'Brien"])
+  assert.ok(lakeQueries.every(q => q.where === "LAKE_NAME IN ('O''Brien')"))
+  assert.equal(lakeQueries.find(q => q.outFields).returnGeometry, true)
+  assert.equal(lakeWidget.state.selectedGeometries.length, 1)
+  assert.equal(lakeWidget.state.selectedGeometries[0].buffered, lakeGeometry)
+  assert.equal(lakeWidget.state.selectedFeatureCount, 1)
+  assert.ok(parcelQueries.every(([, q]) => q.geometry?.buffered === lakeGeometry && q.spatialRelationship === 'intersects' && !q.where))
+  lakeWidget.onAttributeValueToggle("O'Brien", false)
+  assert.equal(lakeWidget.state.selectedGeometries.length, 0)
+  assert.equal(lakeWidget.state.selectedFeatureCount, 0)
+  assert.equal(lakeWidget.state.selectedAttributeValues.length, 0)
+
+  // Clearing a selection while its query runs prevents stale results being restored.
+  let releaseQuery
+  const originalLakeCount = lakeLayer.queryFeatureCount
+  lakeLayer.queryFeatureCount = () => new Promise(resolve => { releaseQuery = resolve })
+  const pendingLakeQuery = lakeWidget.selectFeaturesByAttribute(["O'Brien"])
+  await Promise.resolve()
+  lakeWidget.clearSelection()
+  releaseQuery(1)
+  await pendingLakeQuery
+  assert.equal(lakeWidget.state.selectedGeometries.length, 0)
+  lakeLayer.queryFeatureCount = originalLakeCount
+
+  // Numeric field values use numeric SQL literals; pagination fallback keeps the filter.
+  lakeLayer.fields = [{ name: 'LAKE_ID', type: 'integer' }]
+  lakeWidget.props.config.selectingAttributeField = 'LAKE_ID'
+  let attempts = 0
+  const originalLakeFeatures = lakeLayer.queryFeatures
+  lakeLayer.queryFeatures = async q => {
+    if (++attempts === 1) throw new Error('Pagination unsupported')
+    assert.equal(q.where, 'LAKE_ID IN (7)')
+    assert.equal(q.returnGeometry, true)
+    return { features: [{ attributes: { OBJECTID: 7 }, geometry: lakeGeometry }] }
+  }
+  await lakeWidget.selectFeaturesByAttribute(['7'])
+  assert.equal(lakeWidget.state.selectedGeometries.length, 1)
+  lakeLayer.queryFeatures = originalLakeFeatures
+  lakeLayer.fields = [{ name: 'LAKE_NAME', type: 'string' }]
+
+  lakeWidget.clearSelection()
+  lakeWidget.state.selectedAttributeValues = ['No match']
+  parcelQueries.length = 0
+  await lakeWidget.executeGenerateLabels()
+  await lakeWidget.executeGeneratePDFLabels()
+  assert.equal(parcelQueries.length, 0, 'An unresolved attribute selection must never export all parcels')
+
+  // Settings keep direct-address and selecting-layer field/value configuration separate.
+  setting.state.availableLayers = [{ id: 'lakes', layer: lakeLayer }]
+  setting.state.config = { ...getSelectionModeUpdates('features', true), useMapWidgetIds: ['map'], selectionLayerId: 'lakes', selectedLayerId: 'addresses', attributeSelectionField: 'CITY', attributeSelectionValues: ['Austin'] }
+  await setting.loadSelectingFields()
+  assert.equal(setting.state.selectingAvailableFields[0].name, 'LAKE_NAME')
+  setting.onAttributeFieldChange({ target: { value: 'LAKE_NAME' } })
+  assert.equal(setting.state.config.selectingAttributeField, 'LAKE_NAME')
+  assert.equal(setting.state.config.attributeSelectionField, 'CITY')
+  await setting.loadUniqueValues()
+  assert.deepEqual(Array.from(setting.state.uniqueValues), ["O'Brien"])
+  setting.onToggleAllowedValue("O'Brien", true)
+  assert.deepEqual(Array.from(setting.state.config.selectingAttributeValues), ["O'Brien"])
+  assert.deepEqual(Array.from(setting.state.config.attributeSelectionValues), ['Austin'])
+  assert.ok(nodes(setting.render()).some(n => n.props.title === 'Selecting Layer Attribute Settings'))
+
+  // Both workflows query unique values on demand, beyond the old 2,000-value cap.
+  for (const mode of ['features', 'attributes']) {
+    const { widget: searchWidget } = await makeWidget(mode)
+    const requests = []
+    const allValues = Array.from({ length: 2155 }, (_, i) => 'Lake ' + String(i).padStart(4, '0'))
+    const searchLayer = {
+      fields: [{ name: 'LAKE_NAME', type: 'string' }], createQuery: () => ({}),
+      queryFeatures: async q => {
+        requests.push(q)
+        const search = q.where.match(/LIKE '%(.*?)%'/)?.[1]?.replace(/''/g, "'") || ''
+        const after = q.where.match(/LAKE_NAME > '(.*?)'/)?.[1]
+        const eligible = allValues.filter(v => v.toUpperCase().includes(search) && (!after || v > after))
+        return { features: eligible.slice(0, q.num).map(v => ({ attributes: { LAKE_NAME: v } })), exceededTransferLimit: eligible.length > q.num }
+      }
+    }
+    searchWidget.state.selectionLayer = searchLayer
+    searchWidget.state.selectedLayer = searchLayer
+    searchWidget.props.config.selectingAttributeField = 'LAKE_NAME'
+    searchWidget.props.config.attributeSelectionField = 'LAKE_NAME'
+    await searchWidget.resolveAttributeOptions()
+    assert.equal(requests.length, 0)
+    const input = nodes(searchWidget.render()).find(n => n.type === 'input' && n.props.type === 'text')
+    assert.ok(input, 'Search input remains visible before any values are loaded')
+    input.props.onFocus()
+    await new Promise(setImmediate)
+    assert.equal(searchWidget.state.attributeOptions.length, 50)
+    assert.equal(requests[0].num, 50)
+    assert.equal(requests[0].returnDistinctValues, true)
+    assert.equal(requests[0].returnGeometry, false)
+    // Scroll the actual rendered list, then finish paging all values.
+    const list = nodes(searchWidget.render()).find(n => n.props.onScroll)
+    list.props.onScroll({ currentTarget: { scrollHeight: 1000, scrollTop: 780, clientHeight: 220 } })
+    await new Promise(setImmediate)
+    assert.equal(searchWidget.state.attributeOptions.length, 100)
+    assert.ok(requests[1].where.includes("LAKE_NAME > 'Lake 0049'"))
+    while (searchWidget.state.attributeOptionsHasMore) await searchWidget.loadAttributeOptions()
+    assert.equal(searchWidget.state.attributeOptions.length, 2155)
+    assert.equal(new Set(searchWidget.state.attributeOptions).size, 2155)
+    searchWidget.state.selectedAttributeValues = ['Lake 0001']
+    input.props.onChange({ target: { value: '2154' } })
+    input.props.onChange({ target: { value: '2153' } })
+    const beforeSearch = requests.length
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(requests.length, beforeSearch + 1, 'Typing is debounced')
+    assert.ok(requests.at(-1).where.includes("UPPER(LAKE_NAME) LIKE '%2153%'"))
+    assert.deepEqual(Array.from(searchWidget.state.attributeOptions), ['Lake 2153'])
+    assert.deepEqual(Array.from(searchWidget.state.selectedAttributeValues), ['Lake 0001'])
+    input.props.onChange({ target: { value: 'no-match' } })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(searchWidget.state.attributeOptions.length, 0)
+    assert.ok(nodes(searchWidget.render()).some(n => n.type === 'input' && n.props.type === 'text'))
+
+    // Loading errors leave the search usable, with a retry on the same page.
+    searchLayer.queryFeatures = async () => { throw new Error('Network unavailable') }
+    searchWidget.state.attributeFilter = ''
+    await searchWidget.resolveAttributeOptions()
+    assert.ok(searchWidget.state.attributeOptionsError)
+    assert.equal(searchWidget.state.attributeOptionsLoading, false)
+    searchLayer.queryFeatures = async q => {
+      assert.ok(q.where.includes("LAKE_NAME IN ('Lake 2154')"))
+      return { features: [{ attributes: { LAKE_NAME: 'Lake 2154' } }] }
+    }
+    searchWidget.props.config.selectingAttributeValues = ['Lake 2154']
+    searchWidget.props.config.attributeSelectionValues = ['Lake 2154']
+    await searchWidget.loadAttributeOptions()
+    assert.equal(searchWidget.state.attributeOptionsError, '')
+    assert.deepEqual(Array.from(searchWidget.state.attributeOptions), ['Lake 2154'])
+    searchWidget.props.config.selectingAttributeValues = []
+    searchWidget.props.config.attributeSelectionValues = []
+
+    // An older in-flight response must not overwrite a later search.
+    let releaseOld
+    searchLayer.queryFeatures = q => new Promise(resolve => { releaseOld = resolve })
+    searchWidget.state.attributeFilter = 'old'
+    const oldRequest = searchWidget.resolveAttributeOptions()
+    await new Promise(setImmediate)
+    searchLayer.queryFeatures = async () => ({ features: [{ attributes: { LAKE_NAME: 'New value' } }] })
+    searchWidget.searchAttributeOptions('new')
+    await new Promise(resolve => setTimeout(resolve, 300))
+    releaseOld({ features: [{ attributes: { LAKE_NAME: 'Old value' } }] })
+    await oldRequest
+    assert.deepEqual(Array.from(searchWidget.state.attributeOptions), ['New value'])
+    assert.equal(searchWidget.state.attributeOptionsLoading, false)
+  }
+  console.log('Regression checks passed: selection modes, selecting-layer attribute queries and buffers, settings isolation, paged server-side value search, stale response handling, export guards, and address output.')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

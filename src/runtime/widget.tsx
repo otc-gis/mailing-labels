@@ -189,7 +189,10 @@ interface State {
     sortAlphabetically: boolean  // Option to sort data alphabetically by configured sort field
     // Attribute (Select by Attribute) selection
     selectedAttributeValues: string[]  // Values the user has checked in the attribute dropdown
-    attributeOptions: string[]  // Resolved list of values shown in the attribute dropdown
+    attributeOptions: string[]  // Values loaded by the current server-side search
+    attributeOptionsLoading: boolean
+    attributeOptionsHasMore: boolean
+    attributeOptionsError: string
     attributeDropdownOpen: boolean  // Whether the attribute value dropdown is open
     attributeFilter: string  // Text typed by the user to filter the attribute dropdown
     attributeHighlightHandles: __esri.Handle[]  // Highlight handles created by attribute selection
@@ -255,6 +258,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             sortAlphabetically: false,
             selectedAttributeValues: [],
             attributeOptions: [],
+            attributeOptionsLoading: false,
+            attributeOptionsHasMore: true,
+            attributeOptionsError: '',
             attributeDropdownOpen: false,
             attributeFilter: '',
             attributeHighlightHandles: []
@@ -330,6 +336,14 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         }
 
         // Refresh the attribute dropdown options if the attribute configuration changed
+        if (prevProps.config?.selectingAttributeField !== this.props.config?.selectingAttributeField ||
+            JSON.stringify(prevProps.config?.selectingAttributeValues || []) !== JSON.stringify(this.props.config?.selectingAttributeValues || []) ||
+            getSelectionMode(prevProps.config) !== selectionMode ||
+            prevProps.config?.selectionLayerId !== this.props.config?.selectionLayerId) {
+            this.clearSelection()
+            this.setState({ attributeFilter: '', attributeDropdownOpen: false })
+            this.resolveAttributeOptions()
+        }
         const prevAttrValues = JSON.stringify(prevProps.config?.attributeSelectionValues || [])
         const currentAttrValues = JSON.stringify(this.props.config?.attributeSelectionValues || [])
         if ((prevProps.config?.enableAttributeSelection !== this.props.config?.enableAttributeSelection ||
@@ -369,6 +383,8 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     componentWillUnmount() {
+        ++this.attributeOptionsVersion
+        clearTimeout(this.attributeSearchTimer)
         document.removeEventListener('keydown', this.handleKeyDown)
         this.clearDrawingHandlers()
 
@@ -491,6 +507,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     };
 
     resetWidgetState = () => {
+        ++this.selectingQueryVersion
         if (this.state.isDrawing) {
             this.cancelDrawing();
         }
@@ -580,7 +597,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         this.showMessage('success', `${displayCount} features highlighted with enhanced visualization`);
     }
 
-    highlightSelectedFeatures = async (features: any[], actualCount?: number) => {
+    highlightSelectedFeatures = async (features: any[], actualCount?: number, isCurrent?: () => boolean) => {
         const activeLayer = this.getCurrentActiveLayer();
 
         if (!this.state.mapView?.view || !activeLayer || !features.length) {
@@ -596,6 +613,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             }
 
             const layerView = await this.state.mapView.view.whenLayerView(activeLayer);
+            if (isCurrent && !isCurrent()) { activeLayer.visible = originalVisibility; return; }
 
             if (!layerView) {
                 activeLayer.visible = originalVisibility;
@@ -621,6 +639,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
             }
         } catch (error) {
+            if (isCurrent && !isCurrent()) return;
             this.showMessage('warning', 'Features selected but highlighting failed. Using fallback visualization.');
             this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
         }
@@ -934,7 +953,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             const selectionLayer = jimuMapView.view.map.findLayerById(selectionLayerId)
             if (selectionLayer) {
                 console.log(`[Widget ${widgetId}] Found selection layer:`, selectionLayer.title)
-                this.setState({ selectionLayer: selectionLayer })
+                this.setState({ selectionLayer: selectionLayer }, () => this.resolveAttributeOptions())
             } else {
                 console.log(`[Widget ${widgetId}] Selection layer NOT found for ID: ${selectionLayerId}`)
                 // List all available layers to help debug
@@ -947,7 +966,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             const selectionLayer = jimuMapView.view.map.findLayerById(selectionLayerId)
             if (selectionLayer) {
                 //console.log('Found selection layer:', selectionLayer.title)
-                this.setState({ selectionLayer: selectionLayer })
+                this.setState({ selectionLayer: selectionLayer }, () => this.resolveAttributeOptions())
             } else {
                 //console.log('Selection layer not found')
             }
@@ -970,7 +989,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             const dataLayer = jimuMapView.view.map.findLayerById(selectedLayerId)
             if (dataLayer) {
                 console.log(`[Widget ${widgetId}] Using data layer as selection layer:`, dataLayer.title)
-                this.setState({ selectionLayer: dataLayer })
+                this.setState({ selectionLayer: dataLayer }, () => this.resolveAttributeOptions())
             }
         }
 
@@ -983,51 +1002,93 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         }
     }
 
-    // Populate the list of values shown in the runtime attribute dropdown.
-    // Use the admin-curated list when present, otherwise fetch all distinct
-    // values of the configured field from the physical address layer.
-    resolveAttributeOptions = async (physicalLayer?: any) => {
-        const { attributeSelectionField, attributeSelectionValues } = this.props.config || {}
+    private selectingQueryVersion = 0
+    private attributeOptionsVersion = 0
+    private attributeOptionsRequestVersion: number | null = null
+    private attributeSearchTimer: ReturnType<typeof setTimeout>
+    private attributeOptionsCursor: string | number | null = null
 
-        if (getSelectionMode(this.props.config) !== 'attributes' || !attributeSelectionField) {
-            this.setState({ attributeOptions: [] })
-            return
-        }
+    getAttributeQueryConfig = () => {
+        const config = this.props.config || {}
+        return getSelectionMode(config) === 'features'
+            ? { field: config.selectingAttributeField, values: config.selectingAttributeValues, layer: this.state.selectionLayer }
+            : { field: config.attributeSelectionField, values: config.attributeSelectionValues, layer: this.state.selectedLayer }
+    }
 
-        // Admin curated a subset of values -> use them directly (handles ImmutableArray)
-        const curated: string[] = Array.isArray(attributeSelectionValues) ? attributeSelectionValues :
-            (attributeSelectionValues as any)?.asMutable ? (attributeSelectionValues as any).asMutable() : []
-        if (curated.length > 0) {
-            this.setState({ attributeOptions: curated })
-            return
-        }
+    // Configuration/layer changes invalidate pages without preloading a value list.
+    resolveAttributeOptions = async (_physicalLayer?: any) => {
+        ++this.attributeOptionsVersion
+        clearTimeout(this.attributeSearchTimer)
+        this.attributeSearchTimer = undefined
+        this.attributeOptionsCursor = null
+        this.setState({ attributeOptions: [], attributeOptionsLoading: false, attributeOptionsHasMore: true, attributeOptionsError: '' })
+        if (this.state.attributeDropdownOpen) await this.loadAttributeOptions()
+    }
 
-        // Otherwise query the layer for all distinct values
-        const layer = physicalLayer || this.state.selectedLayer
-        if (!layer) {
-            this.setState({ attributeOptions: [] })
-            return
-        }
+    openAttributeDropdown = () => {
+        this.setState({ attributeDropdownOpen: true }, () => {
+            if (!this.state.attributeOptions.length) this.loadAttributeOptions()
+        })
+    }
 
+    searchAttributeOptions = (text: string) => {
+        ++this.attributeOptionsVersion
+        clearTimeout(this.attributeSearchTimer)
+        this.attributeOptionsCursor = null
+        this.setState({ attributeFilter: text, attributeDropdownOpen: true, attributeOptions: [],
+            attributeOptionsLoading: false, attributeOptionsHasMore: true, attributeOptionsError: '' })
+        this.attributeSearchTimer = setTimeout(() => {
+            this.attributeSearchTimer = undefined
+            this.loadAttributeOptions()
+        }, 250)
+    }
+
+    loadAttributeOptions = async () => {
+        if (this.attributeOptionsRequestVersion === this.attributeOptionsVersion || this.state.attributeOptionsLoading || !this.state.attributeOptionsHasMore || this.attributeSearchTimer) return
+        const { field, values: configuredValues, layer } = this.getAttributeQueryConfig()
+        if (!field || !layer || !['attributes', 'features'].includes(getSelectionMode(this.props.config))) return
+        const version = this.attributeOptionsVersion
+        this.attributeOptionsRequestVersion = version
+        const text = this.state.attributeFilter.trim()
+        const cursor = this.attributeOptionsCursor
+        this.setState({ attributeOptionsLoading: true, attributeOptionsError: '' })
         try {
+            await layer.load?.()
+            if (version !== this.attributeOptionsVersion) return
+            const fieldInfo = layer.fields?.find(f => f.name === field)
+            const numeric = ['oid', 'small-integer', 'integer', 'single', 'double', 'long', 'big-integer'].includes(fieldInfo?.type)
+            const literal = (value: string | number) => numeric
+                ? (String(value).trim() && Number.isFinite(Number(value)) ? String(Number(value)) : 'NULL')
+                : "'" + String(value).replace(/'/g, "''") + "'"
+            const clauses = [field + ' IS NOT NULL']
+            if (!numeric) clauses.push(field + " <> ''")
+            if (text) clauses.push(numeric ? field + ' = ' + literal(text) : 'UPPER(' + field + ") LIKE '%" + text.toUpperCase().replace(/'/g, "''") + "%'")
+            const allowed: string[] = Array.isArray(configuredValues) ? configuredValues : (configuredValues as any)?.asMutable?.() || []
+            if (allowed.length) clauses.push(field + ' IN (' + allowed.map(literal).join(', ') + ')')
+            // Ordered continuation avoids the aggregated-query offset limitation of some services.
+            if (cursor !== null) clauses.push(field + ' > ' + literal(cursor))
             const query = layer.createQuery()
-            query.where = '1=1'
-            query.outFields = [attributeSelectionField]
+            query.where = clauses.map(clause => '(' + clause + ')').join(' AND ')
+            query.outFields = [field]
             query.returnDistinctValues = true
-            query.orderByFields = [attributeSelectionField]
+            query.orderByFields = [field + ' ASC']
             query.returnGeometry = false
-            query.num = 2000
-
+            query.num = 50
             const result = await layer.queryFeatures(query)
-            const values = (result.features || [])
-                .map((f: any) => f.attributes[attributeSelectionField])
-                .filter((v: any) => v !== null && v !== undefined && `${v}`.trim() !== '')
-                .map((v: any) => `${v}`)
-
-            this.setState({ attributeOptions: values })
+            if (version !== this.attributeOptionsVersion) return
+            const rows = (result.features || []).slice(0, 50)
+            const values = rows.map(f => f.attributes[field]).filter(v => v !== null && v !== undefined)
+            const lastValue = values.length ? values[values.length - 1] : null
+            this.attributeOptionsCursor = lastValue
+            this.setState({
+                attributeOptions: Array.from(new Set<string>([...this.state.attributeOptions, ...values.map(String).filter(v => v.trim())])),
+                attributeOptionsHasMore: lastValue !== null && lastValue !== cursor && (rows.length >= 50 || !!result.exceededTransferLimit)
+            })
         } catch (error) {
-            console.error('Error resolving attribute options:', error)
-            this.setState({ attributeOptions: [] })
+            if (version === this.attributeOptionsVersion) this.setState({ attributeOptionsError: 'Unable to load values. Try again.' })
+        } finally {
+            if (this.attributeOptionsRequestVersion === version) this.attributeOptionsRequestVersion = null
+            if (version === this.attributeOptionsVersion) this.setState({ attributeOptionsLoading: false })
         }
     }
 
@@ -1051,6 +1112,13 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     // Toggle a value in the attribute dropdown, then refresh the highlights to
     // match the full current set of checked values.
     onAttributeValueToggle = (value: string, checked: boolean) => {
+        if (getSelectionMode(this.props.config) === 'features') {
+            const next = checked ? Array.from(new Set([...this.state.selectedAttributeValues, value]))
+                : this.state.selectedAttributeValues.filter(v => v !== value)
+            this.clearSelection()
+            this.setState({ selectedAttributeValues: next }, () => this.selectFeaturesByAttribute(next))
+            return
+        }
         const current = this.state.selectedAttributeValues
         const next = checked
             ? [...current, value]
@@ -1059,6 +1127,54 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         this.setState({ selectedAttributeValues: next }, () => {
             this.updateAttributeHighlights()
         })
+    }
+
+    // Attribute values identify selecting-layer geometries, never address-layer rows.
+    selectFeaturesByAttribute = async (values: string[]) => {
+        const version = ++this.selectingQueryVersion
+        const { field, layer } = this.getAttributeQueryConfig()
+        const dataLayer = this.getCurrentActiveLayer()
+        if (!values.length || !field || !layer || !dataLayer) return
+        try {
+            await layer.load?.()
+            const fieldInfo = layer.fields?.find(f => f.name === field)
+            const numeric = ['oid', 'small-integer', 'integer', 'single', 'double', 'long', 'big-integer'].includes(fieldInfo?.type)
+            const literals = values.map(value => {
+                if (numeric) {
+                    if (!value.trim() || !Number.isFinite(Number(value))) throw new Error('Invalid numeric value')
+                    return String(Number(value))
+                }
+                return "'" + value.replace(/'/g, "''") + "'"
+            })
+            const features = await this.queryAllFeaturesWithPagination(undefined, layer, field + ' IN (' + literals.join(', ') + ')', true)
+            const geometries: any[] = []
+            const parcels = new Map<any, any>()
+            const ids = new Set<string>()
+            for (const feature of features) {
+                if (version !== this.selectingQueryVersion) return
+                let geometry = feature.geometry
+                if (!geometry) continue
+                if (this.state.bufferDistance > 0) {
+                    const sr = geometry.spatialReference || this.state.mapView?.view.spatialReference
+                    const result = sr?.isWGS84 || sr?.isWebMercator
+                        ? geometryEngine.geodesicBuffer(geometry, this.state.bufferDistance, this.state.bufferUnit as any)
+                        : geometryEngine.buffer(geometry, this.state.bufferDistance, this.state.bufferUnit as any)
+                    geometry = Array.isArray(result) ? result[0] : result
+                    if (!geometry) throw new Error('Unable to buffer feature')
+                }
+                geometries.push(geometry)
+                ids.add(this.props.id + '_' + layer.id + '_' + feature.attributes[layer.objectIdField || 'OBJECTID'])
+                const matches = await this.queryAllFeaturesWithPagination(geometry, dataLayer, undefined, true)
+                matches.forEach(parcel => parcels.set(parcel.attributes[dataLayer.objectIdField || 'OBJECTID'], parcel))
+            }
+            if (version !== this.selectingQueryVersion) return
+            geometries.forEach(geometry => this.addSelectionGraphic(geometry))
+            this.setState({ selectedGeometries: geometries, selectedFeatureIds: ids, selectedFeatureCount: parcels.size })
+            if (parcels.size) await this.highlightSelectedFeatures(Array.from(parcels.values()), parcels.size, () => version === this.selectingQueryVersion)
+            else this.showMessage('info', features.length ? 'No address features found around the selected features.' : 'No selecting-layer features match the selected values.')
+        } catch (error) {
+            if (version === this.selectingQueryVersion) this.showMessage('error', 'Unable to select nearby features. Please try again.')
+        }
     }
 
     // Re-query the physical layer for all currently checked attribute values and
@@ -1889,6 +2005,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     clearSelection = () => {
+        ++this.selectingQueryVersion
         if (this.state.isDrawing) {
             this.cancelDrawing()
         }
@@ -1970,6 +2087,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     executeGenerateLabels = async () => {
+        if (getSelectionMode(this.props.config) === 'features' && this.state.selectedAttributeValues.length && !this.state.selectedGeometries.length) {
+            this.showMessage('warning', 'Wait for a matching selection area before exporting.')
+            return
+        }
         this.setState({ isGenerating: true })
 
         try {
@@ -2074,6 +2195,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     }
 
     executeGeneratePDFLabels = async () => {
+        if (getSelectionMode(this.props.config) === 'features' && this.state.selectedAttributeValues.length && !this.state.selectedGeometries.length) {
+            this.showMessage('warning', 'Wait for a matching selection area before exporting.')
+            return
+        }
         this.setState({ isGenerating: true });
 
         try {
@@ -2164,7 +2289,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
         }
     };
 
-    queryAllFeaturesWithPagination = async (geometry?: any, layer?: any, where?: string | null): Promise<any[]> => {
+    queryAllFeaturesWithPagination = async (geometry?: any, layer?: any, where?: string | null, returnGeometry = false): Promise<any[]> => {
         const targetLayer = layer || this.getCurrentActiveLayer();
 
         if (!targetLayer) {
@@ -2199,7 +2324,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             try {
                 const query = targetLayer.createQuery();
                 query.outFields = ['*'];
-                query.returnGeometry = false;
+                query.returnGeometry = returnGeometry;
                 query.start = start;
                 query.num = Math.min(pageSize, maxFeatures - allFeatures.length);
 
@@ -2239,7 +2364,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                         this.showMessage('info', 'Trying fallback query without pagination...');
                         const simpleQuery = targetLayer.createQuery();
                         simpleQuery.outFields = ['*'];
-                        simpleQuery.returnGeometry = false;
+                        simpleQuery.returnGeometry = returnGeometry;
                         simpleQuery.num = maxFeatures;
 
                         if (geometry) {
@@ -2247,6 +2372,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                             simpleQuery.spatialRelationship = 'intersects';
                         }
 
+                        if (where) simpleQuery.where = where;
                         const fallbackResult = await targetLayer.queryFeatures(simpleQuery);
                         this.showMessage('info', `Fallback query returned ${fallbackResult.features?.length || 0} records`);
                         return fallbackResult.features || [];
@@ -2640,7 +2766,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             selectionMode === 'features' && (this.state.selectionLayer || currentLayer) && jsx('div', { style: { marginBottom: '12px', padding: '8px', background: '#e7f3ff', borderRadius: '4px', border: '1px solid #b8daff' } },
                 jsx('div', { style: { fontWeight: '600', marginBottom: '4px', color: '#004085', fontSize: '12px' } }, 'Layer Configuration'),
                 jsx('div', { style: { fontSize: '11px', color: '#004085' } },
-                    jsx('div', null, `Click on: ${this.state.selectionLayer?.title || 'Not configured'}`),
+                    jsx('div', null, `Select features from: ${this.state.selectionLayer?.title || 'Not configured'}`),
                     jsx('div', null, `Query data from: ${currentLayer?.title || 'Not configured'}`)
                 )
             ),
@@ -2686,11 +2812,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             ),
 
             // Select by Attribute
-            enableAttributeSelection && this.state.selectedLayer && jsx('div', { style: { marginBottom: '16px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
-                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, attributeSelectionLabel || 'Select by Attribute'),
-                this.state.attributeOptions.length === 0
-                    ? jsx('div', { style: { fontSize: '12px', color: '#6c757d' } }, 'No values available for the configured field.')
-                    : jsx('div', { style: { position: 'relative' } },
+            (enableAttributeSelection && this.state.selectedLayer || selectionMode === 'features' && this.props.config?.selectingAttributeField && this.state.selectionLayer) && jsx('div', { style: { marginBottom: '16px', padding: '8px', background: '#f9f9f9', borderRadius: '4px', border: '1px solid #e0e0e0' } },
+                jsx('div', { style: { fontWeight: '600', marginBottom: '8px', color: '#495057' } }, selectionMode === 'features' ? this.props.config?.selectingAttributeLabel || 'Find selecting features by attribute' : attributeSelectionLabel || 'Select by Attribute'),
+                jsx('div', { style: { position: 'relative' } },
                         // Text input: type to filter, or click the caret to open the list
                         jsx('div', { style: { display: 'flex', alignItems: 'center', border: '1px solid #ccc', borderRadius: '4px', background: '#fff' } },
                             jsx('input', {
@@ -2699,24 +2823,26 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                                 placeholder: this.state.selectedAttributeValues.length > 0
                                     ? `${this.state.selectedAttributeValues.length} selected — type to filter...`
                                     : 'Type to filter or click to select...',
-                                onChange: (e) => this.setState({ attributeFilter: e.target.value, attributeDropdownOpen: true }),
-                                onFocus: () => this.setState({ attributeDropdownOpen: true }),
+                                onChange: (e) => this.searchAttributeOptions(e.target.value),
+                                onFocus: this.openAttributeDropdown,
+                                onClick: this.openAttributeDropdown,
                                 style: { flex: 1, padding: '6px 8px', fontSize: '13px', border: 'none', borderRadius: '4px', outline: 'none', background: 'transparent' }
                             }),
                             jsx('span', {
-                                onClick: () => this.setState({ attributeDropdownOpen: !this.state.attributeDropdownOpen }),
+                                onClick: () => this.state.attributeDropdownOpen ? this.setState({ attributeDropdownOpen: false }) : this.openAttributeDropdown(),
                                 style: { padding: '0 8px', color: '#6c757d', cursor: 'pointer', userSelect: 'none' }
                             }, this.state.attributeDropdownOpen ? '▲' : '▼')
                         ),
                         this.state.attributeDropdownOpen && jsx('div', {
+                            onScroll: (e) => {
+                                const list = e.currentTarget
+                                if (list.scrollHeight - list.scrollTop - list.clientHeight < 60) this.loadAttributeOptions()
+                            },
                             style: { maxHeight: '220px', overflowY: 'auto', border: '1px solid #ccc', borderTop: 'none', borderRadius: '0 0 4px 4px', background: '#fff', padding: '8px' }
                         },
                             (() => {
-                                const filterText = this.state.attributeFilter.trim().toLowerCase()
-                                const filtered = this.state.attributeOptions.filter(value =>
-                                    filterText === '' || `${value}`.toLowerCase().includes(filterText)
-                                )
-                                if (filtered.length === 0) {
+                                const filtered = this.state.attributeOptions
+                                if (filtered.length === 0 && !this.state.attributeOptionsLoading && !this.state.attributeOptionsError) {
                                     return jsx('div', { style: { fontSize: '13px', color: '#6c757d' } }, `No values match "${this.state.attributeFilter}".`)
                                 }
                                 return filtered.map((value, idx) => {
@@ -2733,7 +2859,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                                         jsx('span', null, value)
                                     )
                                 })
-                            })()
+                            })(),
+                            this.state.attributeOptionsLoading && jsx('div', { role: 'status' }, 'Loading values...'),
+                            this.state.attributeOptionsError && jsx(Button, { size: 'sm', onClick: () => this.loadAttributeOptions() }, this.state.attributeOptionsError),
+                            !this.state.attributeOptionsLoading && !this.state.attributeOptionsError && this.state.attributeOptionsHasMore && this.state.attributeOptions.length > 0 && jsx(Button, { size: 'sm', onClick: () => this.loadAttributeOptions() }, 'Load more')
                         )
                     )
             ),

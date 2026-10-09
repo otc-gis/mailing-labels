@@ -57,6 +57,9 @@ export interface Config {
     attributeSelectionValues?: string[]
 
     /** Optional custom label shown above the runtime value dropdown */
+    selectingAttributeField?: string
+    selectingAttributeValues?: string[]
+    selectingAttributeLabel?: string
     attributeSelectionLabel?: string
 
     /** Address type configuration */
