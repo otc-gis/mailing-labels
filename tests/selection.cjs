@@ -433,6 +433,21 @@ async function main() {
   assert.equal(lakeWidget.state.selectedGeometries[0].buffered, lakeGeometry)
   assert.equal(lakeWidget.state.selectedFeatureCount, 1)
   assert.ok(parcelQueries.every(([, q]) => q.geometry?.buffered === lakeGeometry && q.spatialRelationship === 'intersects' && !q.where))
+  // Exports reuse the resolved selection instead of repeating spatial queries.
+  const cachedWidget = (await makeWidget('drawing')).widget
+  const cachedFeature = { attributes: { OBJECTID: 77, NAME: 'Cached', ADDRESS: '1 Main' } }
+  cachedWidget.state.selectedGeometries = [{ type: 'polygon' }]
+  cachedWidget.cacheSelectedFeatures(cachedWidget.state.selectedLayer, [cachedFeature])
+  const beforeCachedExport = cachedWidget.state.selectedLayer.queryFeatures
+  let cachedExportQueries = 0
+  cachedWidget.state.selectedLayer.queryFeatures = async query => {
+    if (query.geometry) cachedExportQueries++
+    return { features: [cachedFeature] }
+  }
+  await cachedWidget.executeGenerateLabels()
+  await cachedWidget.executeGeneratePDFLabels()
+  assert.equal(cachedExportQueries, 0)
+  cachedWidget.state.selectedLayer.queryFeatures = beforeCachedExport
   lakeWidget.onAttributeValueToggle("O'Brien", false)
   assert.equal(lakeWidget.state.selectedGeometries.length, 0)
   assert.equal(lakeWidget.state.selectedFeatureCount, 0)

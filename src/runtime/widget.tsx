@@ -508,6 +508,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
     resetWidgetState = () => {
         ++this.selectingQueryVersion
+        this.selectionFeatureCache.clear()
         if (this.state.isDrawing) {
             this.cancelDrawing();
         }
@@ -633,7 +634,6 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     selectedFeatures: [...this.state.selectedFeatures, ...features]
                 });
 
-                this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
             } else {
                 activeLayer.visible = originalVisibility;
                 this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
@@ -888,7 +888,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
                     if (getSelectionMode(this.props.config) !== 'drawing') return;
 
+                    this.selectionFeatureCache.set(dataLayer, new Map(result.features.map(feature => [feature.attributes[dataLayer.objectIdField || 'OBJECTID'], feature])))
                     if (result.features && result.features.length > 0) {
+                        this.selectionFeatureCache.set(dataLayer, new Map(result.features.map(feature => [feature.attributes[dataLayer.objectIdField || 'OBJECTID'], feature])))
                         await this.highlightSelectedFeatures(result.features, actualCount);
                     } else {
                         this.clearAllHighlights();
@@ -1007,6 +1009,28 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
     private attributeOptionsRequestVersion: number | null = null
     private attributeSearchTimer: ReturnType<typeof setTimeout>
     private attributeOptionsCursor: string | number | null = null
+    // Resolved selection features are cached per address layer; ObjectIDs are
+    // only unique within a layer, and exports can reuse these query results.
+    private selectionFeatureCache = new Map<any, Map<any, any>>()
+
+    cacheSelectedFeatures = (layer: any, features: any[]) => {
+        if (!layer || !features?.length) return
+        const objectIdField = layer.objectIdField || 'OBJECTID'
+        let cached = this.selectionFeatureCache.get(layer)
+        if (!cached) {
+            cached = new Map<any, any>()
+            this.selectionFeatureCache.set(layer, cached)
+        }
+        features.forEach(feature => {
+            const id = feature.attributes?.[objectIdField]
+            if (id !== null && id !== undefined) cached!.set(id, feature)
+        })
+    }
+
+    getCachedSelectionFeatures = (layer: any): any[] | null => {
+        const cached = this.selectionFeatureCache.get(layer)
+        return cached ? Array.from(cached.values()) : null
+    }
 
     getAttributeQueryConfig = () => {
         const config = this.props.config || {}
@@ -1150,6 +1174,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             const geometries: any[] = []
             const parcels = new Map<any, any>()
             const ids = new Set<string>()
+            const queries: Promise<any[]>[] = []
             for (const feature of features) {
                 if (version !== this.selectingQueryVersion) return
                 let geometry = feature.geometry
@@ -1164,10 +1189,18 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                 }
                 geometries.push(geometry)
                 ids.add(this.props.id + '_' + layer.id + '_' + feature.attributes[layer.objectIdField || 'OBJECTID'])
-                const matches = await this.queryAllFeaturesWithPagination(geometry, dataLayer, undefined, true)
-                matches.forEach(parcel => parcels.set(parcel.attributes[dataLayer.objectIdField || 'OBJECTID'], parcel))
+                queries.push(this.queryAllFeaturesWithPagination(geometry, dataLayer, undefined, true))
+                if (queries.length === 3) {
+                    const batch = await Promise.all(queries.splice(0))
+                    batch.forEach(matches => matches.forEach(parcel => parcels.set(parcel.attributes[dataLayer.objectIdField || 'OBJECTID'], parcel)))
+                }
+            }
+            if (queries.length) {
+                const batch = await Promise.all(queries)
+                batch.forEach(matches => matches.forEach(parcel => parcels.set(parcel.attributes[dataLayer.objectIdField || 'OBJECTID'], parcel)))
             }
             if (version !== this.selectingQueryVersion) return
+            this.selectionFeatureCache.set(dataLayer, parcels)
             geometries.forEach(geometry => this.addSelectionGraphic(geometry))
             this.setState({ selectedGeometries: geometries, selectedFeatureIds: ids, selectedFeatureCount: parcels.size })
             if (parcels.size) await this.highlightSelectedFeatures(Array.from(parcels.values()), parcels.size, () => version === this.selectingQueryVersion)
@@ -1875,6 +1908,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
                         const result = await dataLayer.queryFeatures(query);
                         if (result.features && result.features.length > 0) {
+                            this.cacheSelectedFeatures(dataLayer, result.features)
                             // Highlight the data features that intersect with the selection geometry
                             await this.highlightSelectedFeatures(result.features, actualCount);
                         }
@@ -2006,6 +2040,7 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
     clearSelection = () => {
         ++this.selectingQueryVersion
+        this.selectionFeatureCache.clear()
         if (this.state.isDrawing) {
             this.cancelDrawing()
         }
@@ -2107,8 +2142,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             const hasAttribute = !!attributeWhere
 
             if (hasGeometry || hasAttribute) {
+                const cachedSelection = hasGeometry && !hasAttribute ? this.getCachedSelectionFeatures(currentLayer) : null
+                if (cachedSelection) features = cachedSelection
                 // Geometry-based selection
-                if (hasGeometry) {
+                if (hasGeometry && !cachedSelection) {
                     for (const geometry of this.state.selectedGeometries) {
                         try {
                             if (this.isGeometryTooSmall(geometry)) {
@@ -2151,13 +2188,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
                 // De-duplicate so overlapping geometry/attribute results are not double-counted
                 if (features.length > 0) {
-                    const uniqueFeatures = features.filter((feature, index, self) =>
-                        index === self.findIndex(f =>
-                            f.attributes[currentLayer.objectIdField] ===
-                            feature.attributes[currentLayer.objectIdField]
-                        )
-                    )
-                    features = uniqueFeatures
+                    const objectIdField = currentLayer.objectIdField || 'OBJECTID'
+                    const uniqueFeatures = new Map<any, any>()
+                    features.forEach(feature => uniqueFeatures.set(feature.attributes[objectIdField], feature))
+                    features = Array.from(uniqueFeatures.values())
                 }
             } else {
                 try {
@@ -2214,8 +2248,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
             const hasAttribute = !!attributeWhere
 
             if (hasGeometry || hasAttribute) {
+                const cachedSelection = hasGeometry && !hasAttribute ? this.getCachedSelectionFeatures(activeLayer) : null
+                if (cachedSelection) features = cachedSelection
                 // Geometry-based selection
-                if (hasGeometry) {
+                if (hasGeometry && !cachedSelection) {
                     for (const geometry of this.state.selectedGeometries) {
                         try {
                             if (this.isGeometryTooSmall(geometry)) {
@@ -2246,13 +2282,10 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
 
                 // De-duplicate so overlapping geometry/attribute results are not double-counted
                 if (features.length > 0) {
-                    const uniqueFeatures = features.filter((feature, index, self) =>
-                        index === self.findIndex(f =>
-                            f.attributes[activeLayer.objectIdField] ===
-                            feature.attributes[activeLayer.objectIdField]
-                        )
-                    );
-                    features = uniqueFeatures;
+                    const objectIdField = activeLayer.objectIdField || 'OBJECTID'
+                    const uniqueFeatures = new Map<any, any>()
+                    features.forEach(feature => uniqueFeatures.set(feature.attributes[objectIdField], feature))
+                    features = Array.from(uniqueFeatures.values())
                 }
             } else {
                 try {
