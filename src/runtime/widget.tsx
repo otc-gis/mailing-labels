@@ -633,7 +633,9 @@ export default class MailingLabelWidget extends React.PureComponent<AllWidgetPro
                     highlightHandles: [...this.state.highlightHandles, highlightHandle],
                     selectedFeatures: [...this.state.selectedFeatures, ...features]
                 });
-
+                // Keep the widget's distinctive red/yellow overlay in addition
+                // to the native highlight, which may be subtle or layer-dependent.
+                this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
             } else {
                 activeLayer.visible = originalVisibility;
                 this.addFallbackHighlightGraphics(features, activeLayer, actualCount);
