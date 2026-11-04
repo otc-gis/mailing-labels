@@ -36,7 +36,14 @@ A powerful ArcGIS Experience Builder widget that allows users to generate mailin
    <Experience Builder Install>/client/your-extensions/widgets/mailing-labels/
    ```
 
-2. The widget structure should look like:
+2. Install the widget's jsPDF dependency in the Experience Builder `client` directory (not inside the widget folder):
+   ```bash
+   cd <Experience Builder Install>/client
+   npm install jspdf@^3.0.3
+   ```
+   This is required when setting up the widget in a fresh Experience Builder installation. The widget imports jsPDF as an npm module, so the client build must be able to resolve it.
+
+3. The widget structure should look like:
    ```
    mailing-labels/
    ├── src/
@@ -66,7 +73,7 @@ A powerful ArcGIS Experience Builder widget that allows users to generate mailin
    └── README.md
    ```
 
-3. Restart ArcGIS Experience Builder Developer Edition
+4. Restart ArcGIS Experience Builder Developer Edition
 
 ## Configuration
 
