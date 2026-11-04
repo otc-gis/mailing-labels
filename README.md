@@ -211,7 +211,7 @@ The widget can be extended to support:
 
 ## License
 
-This project is licensed under the Apache License 2.0 - see the [Apache License 2.0](http://www.apache.org/licenses/LICENSE-2.0) for details.
+This project is licensed under the Apache License 2.0 - see [LICENSE](LICENSE) for the license text.
 
 Ensure compliance with your ArcGIS licensing terms when deploying in production environments.
 
@@ -226,3 +226,7 @@ For technical support and feature requests:
 ---
 
 *Built for ArcGIS Experience Builder - Empowering organizations to create targeted mailing campaigns from their spatial data.*
+
+## Build and packaging
+
+The runtime imports jsPDF as an npm module. Experience Builder's webpack build bundles it into the compiled widget output; it is not loaded from a CDN at runtime. The ExB client build environment must have `jspdf` available (this repository's ExB client declares it in `client/package.json`). Build the extension with the Experience Builder client build process before distributing it. Include the compiled widget output and any shared chunks it references from `dist/widgets/chunks`, along with `manifest.json`, `config.json`, icons, README, and LICENSE. Source-only installs in another ExB client must install the declared jsPDF dependency before compiling.

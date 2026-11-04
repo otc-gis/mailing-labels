@@ -3,29 +3,19 @@
   "label":  "Mailing Labels",
   "type": "widget",
   "version": "1.0.0",
-  "exbVersion": "1.17.0",
-  "author": "Custom Widget Developer",
-  "description": "Generate mailing labels from webmap layer data",
+  "exbVersion": "1.18.0",
+  "author": "Allen Xu, Otter Tail County GIS Department",
+  "description": "Select address features and export mailing labels as CSV or print-ready PDF.",
+  "copyright": "2026 Otter Tail County GIS Department",
+  "license": "http://www.apache.org/licenses/LICENSE-2.0",
   "properties": {
     "supportInlineEditing": false,
-    "supportRepeat": false,
-    "canCrossFilter": false
+    "supportRepeat": false
   },
   "translatedLocales": [ "en" ],
-  "defaultLocale": "en",
-  "dependencies": [
-    "jimu-core",
-    "jimu-ui",
-    "jimu-arcgis"
-  ],
-  "hasStyle": true,
-  "hasConfig": true,
-  "hasSettingPanel": true,
-  "settingUiPath": "setting/setting",
-  "supportDataSource": true,
-  "useDataSources": [
-    {
-      "types": [ "WebMap" ]
-    }
-  ]
+  "dependency": "jimu-arcgis",
+  "defaultSize": {
+    "width": 400,
+    "height": 500
+  }
 }

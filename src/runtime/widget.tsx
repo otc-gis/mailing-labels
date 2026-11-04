@@ -27,7 +27,7 @@ import CsvIcon from './assets/csv.svg';
 import PdfIcon from './assets/pdf.svg';
 import TrashIcon from './assets/trash.svg';
 
-// Import jsPDF for direct PDF download without having to go through print to PDF, need to run npm install jspdf on client folder
+// jsPDF is bundled into the widget by the Experience Builder webpack build.
 import jsPDF from 'jspdf';
 
 // PDF Generation
